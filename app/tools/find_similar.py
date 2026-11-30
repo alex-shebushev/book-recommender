@@ -2,7 +2,9 @@
 
 Pure retrieval (no LLM). Queries the Bedrock Knowledge Base `Retrieve` API with
 the seed book's description/themes, resolves each hit to a book via chunk
-metadata, and returns a deduped, thresholded, ranked list.
+metadata, and returns a deduped, thresholded, ranked list. Ranking uses each
+book's best chunk score plus a small, capped bonus for corroborating chunks
+(multi-chunk evidence; see the SUPPORT_* constants).
 
 Auth/region come from the standard AWS chain (your AWS CLI profile in ~/.aws);
 only BEDROCK_KB_ID must be set. See DESIGN.md §5–6 and OPEN_QUESTIONS.md.
@@ -28,6 +30,16 @@ from isbn import to_isbn10, to_isbn13
 from models import SimilarBook
 
 logger = logging.getLogger(__name__)
+
+# Multi-chunk aggregation. A book can match the query in several chunks; ranking
+# on its single best chunk throws that corroboration away. The rank score is the
+# best chunk's score plus SUPPORT_BONUS per corroborating chunk — one scoring
+# within SUPPORT_FRACTION of the best — capped at SUPPORT_CAP chunks. The
+# SUPPORT_FRACTION floor stops a long book's many weak chunks from inflating it;
+# the result is clamped to 1.0 so the UI's score->percent stays in range.
+SUPPORT_BONUS = 0.03
+SUPPORT_CAP = 3
+SUPPORT_FRACTION = 0.8
 
 
 class FindSimilarError(RuntimeError):
@@ -106,8 +118,9 @@ def find_similar(
     except (ClientError, BotoCoreError) as e:
         raise FindSimilarError(f"Bedrock retrieve failed: {e}") from e
 
-    # Aggregate chunks -> one best-scored entry per book.
-    best: dict[str, SimilarBook] = {}
+    # Group chunks per book. The representative is the book's best-scoring chunk
+    # (its snippet/source); every chunk's score is kept for aggregation below.
+    grouped: dict[str, dict] = {}
     for result in response.get("retrievalResults", []):
         score = float(result.get("score") or 0.0)
         if score < min_score:
@@ -125,21 +138,45 @@ def find_similar(
 
         # Dedup key: ISBN when known, else title, else the snippet head.
         key = isbn or title or f"__chunk__{snippet[:48]}"
-        existing = best.get(key)
-        if existing is None or score > existing.score:
-            best[key] = SimilarBook(
-                isbn=isbn, title=title, score=score, snippet=snippet, source=source,
-                excluded=bool(forms & flag),
-            )
+        group = grouped.get(key)
+        if group is None:
+            grouped[key] = {
+                "scores": [score],
+                "book": SimilarBook(
+                    isbn=isbn, title=title, score=score, snippet=snippet,
+                    source=source, excluded=bool(forms & flag),
+                ),
+            }
+        else:
+            group["scores"].append(score)
+            if score > group["book"].score:
+                group["book"] = SimilarBook(
+                    isbn=isbn, title=title, score=score, snippet=snippet,
+                    source=source, excluded=bool(forms & flag),
+                )
 
-    if not any(b.isbn for b in best.values()) and best:
+    if not any(g["book"].isbn for g in grouped.values()) and grouped:
         logger.warning(
             "find_similar: no hits carried an `isbn` — the KB may lack per-book "
             "metadata; results can't be resolved against the catalog."
         )
 
-    ranked = sorted(best.values(), key=lambda b: b.score, reverse=True)
+    books = [_aggregate(g["book"], g["scores"]) for g in grouped.values()]
+    ranked = sorted(books, key=lambda b: b.score, reverse=True)
     return ranked[:top_k]
+
+
+def _aggregate(book: SimilarBook, scores: list[float]) -> SimilarBook:
+    """Fold a book's chunk scores into one rank score: its best chunk score plus
+    SUPPORT_BONUS for each corroborating chunk (one within SUPPORT_FRACTION of the
+    best), capped at SUPPORT_CAP and clamped to 1.0. Mutates and returns `book`;
+    its snippet/source stay those of the best chunk."""
+    ordered = sorted(scores, reverse=True)
+    best = ordered[0]
+    floor = best * SUPPORT_FRACTION
+    corroborating = sum(1 for s in ordered[1:] if s >= floor)
+    book.score = min(1.0, best + SUPPORT_BONUS * min(corroborating, SUPPORT_CAP))
+    return book
 
 
 def _isbn_forms(value: Any) -> set[str]:
