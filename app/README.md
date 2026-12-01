@@ -277,6 +277,22 @@ All optional, via `.env` or environment:
 | `AWS_REGION` | AWS profile | Override the region from your AWS CLI profile. |
 | `FIND_SIMILAR_TOP_K` | `5` | Not read by `find_similar` yet — pass `top_k=` instead. |
 | `FIND_SIMILAR_MIN_SCORE` | `0.4` | Not read by `find_similar` yet — pass `min_score=` (its built-in default is `0`). |
+| `RERANK_ENABLED` | `false` | Turn on the RAG reranking stage (needs a Bedrock rerank model in-region). |
+| `RERANK_MODEL_ID` | `amazon.rerank-v1:0` | Bedrock rerank model (or `cohere.rerank-v3-5:0`). |
+| `RERANK_OVERFETCH` | `5` | Retrieval over-fetch factor when reranking. |
+| `LANGSMITH_TRACING` | `false` | Trace the LangGraph tools to LangSmith (`true` to enable). |
+| `LANGSMITH_API_KEY` | — | Required when tracing is enabled. |
+| `LANGSMITH_PROJECT` | — | Groups the traces under a project name. |
+
+### Observability (LangSmith)
+
+The two LangGraph tools (`parse_bookshelf`, `find_similar_by_bookshelf`) are
+traced to [LangSmith](https://smith.langchain.com) automatically once tracing is
+enabled — nodes, the parallel per-cluster fan-out, timings and errors all show
+as a nested trace. Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and
+`LANGSMITH_PROJECT` in `.env`; `observability.py` labels each graph run with a
+name, tags and non-sensitive metadata (sizes/counts only). Off by default.
+Traces leave AWS for a third-party service, so keep user content out of metadata.
 
 ## Notes
 

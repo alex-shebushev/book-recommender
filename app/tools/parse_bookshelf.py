@@ -38,6 +38,7 @@ from typing import Any, Callable, TypedDict
 import anthropic
 
 from config import AgentConfig  # importing config also loads .env
+from observability import graph_run_config
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,10 @@ def parse_bookshelf(
             "media_type": media_type,
             "catalog": catalog,
             "shelf_book_ids": set(shelf_book_ids or ()),
-        }
+        },
+        config=graph_run_config(
+            "parse_bookshelf", media_type=media_type, catalog_size=len(catalog)
+        ),
     )
     return ParseBookshelfResult(matches=out.get("matches") or [], notes=out.get("notes") or [])
 

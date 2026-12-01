@@ -65,6 +65,7 @@ from langgraph.types import Send
 from config import AgentConfig  # importing config also loads .env
 from isbn import to_isbn13
 from models import Book, SimilarBook
+from observability import graph_run_config
 from tools.find_similar import FindSimilarError
 from tools.find_similar import find_similar as _find_similar
 
@@ -190,7 +191,10 @@ def find_similar_by_bookshelf_detailed(
             "soft": list(soft_exclude or []),
             "top_k": top_k,
             "min_score": min_score,
-        }
+        },
+        config=graph_run_config(
+            "find_similar_by_bookshelf", shelf_size=len(books), top_k=top_k
+        ),
     )
 
     clusters = out.get("clusters") or []

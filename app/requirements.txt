@@ -7,6 +7,10 @@ boto3>=1.34.0
 # find_similar_by_bookshelf graph (per-cluster fan-out via Send). Graph only — the
 # nodes call the raw anthropic SDK + boto3, not LangChain (pulled in transitively).
 langgraph>=1.2.22
+# LangSmith tracing for the LangGraph tools (parse_bookshelf,
+# find_similar_by_bookshelf). Optional: active only when LANGSMITH_TRACING=true.
+# Usually already present transitively via langgraph -> langchain-core.
+langsmith>=0.1.0
 
 # Web API (catalog / book details / bookshelf). Serves the React SPA too.
 fastapi>=0.115.0
