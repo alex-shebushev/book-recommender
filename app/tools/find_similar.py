@@ -26,8 +26,10 @@ from typing import Any, Iterable
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from config import RerankConfig
 from isbn import to_isbn10, to_isbn13
 from models import SimilarBook
+from tools.rerank import rerank
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ def find_similar(
     exclude_isbns: Iterable[str] | None = None,
     flag_isbns: Iterable[str] | None = None,
     metadata_filter: dict | None = None,
+    rerank_config: RerankConfig | None = None,
     client: Any | None = None,
 ) -> list[SimilarBook]:
     """Return up to `top_k` books most similar to `query`.
@@ -163,7 +166,13 @@ def find_similar(
 
     books = [_aggregate(g["book"], g["scores"]) for g in grouped.values()]
     ranked = sorted(books, key=lambda b: b.score, reverse=True)
-    return ranked[:top_k]
+    # Reranking (when enabled) reorders candidates by relevance to the query;
+    # disabled, this is `ranked[:top_k]` — the aggregated order, unchanged.
+    rcfg = rerank_config or RerankConfig.from_env()
+    return rerank(
+        query, ranked, lambda b: b.snippet or b.title or "",
+        top_n=top_k, config=rcfg, client=client,
+    )
 
 
 def _aggregate(book: SimilarBook, scores: list[float]) -> SimilarBook:

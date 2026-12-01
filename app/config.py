@@ -125,6 +125,35 @@ class KBConfig:
 
 
 @dataclass(frozen=True)
+class RerankConfig:
+    """Settings for the optional RAG reranking stage (tools/rerank.py).
+
+    Off by default: the app works without it, and it needs a Bedrock rerank model
+    available in the region. Enable with RERANK_ENABLED=1 to reorder retrieved
+    candidates by relevance before the model sees them (see DESIGN §reranking).
+    """
+
+    enabled: bool = False
+    # Bedrock foundation-model id for reranking. Amazon Rerank 1.0 is AWS-native;
+    # Cohere Rerank 3.5 ("cohere.rerank-v3-5:0") is an alternative where available.
+    model_id: str = "amazon.rerank-v1:0"
+    # None -> derived from the rerank client's own region (which boto3 resolves).
+    region: str | None = None
+    # Retrieval over-fetch factor when reranking: pull this many times the final
+    # count so the reranker has candidates to reorder.
+    overfetch: int = 5
+
+    @classmethod
+    def from_env(cls) -> "RerankConfig":
+        return cls(
+            enabled=_env_bool("RERANK_ENABLED", False),
+            model_id=os.getenv("RERANK_MODEL_ID", "amazon.rerank-v1:0"),
+            region=os.getenv("RERANK_REGION") or os.getenv("AWS_REGION") or None,
+            overfetch=int(os.getenv("RERANK_OVERFETCH", "5")),
+        )
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     """Runtime settings for the agent loop."""
 

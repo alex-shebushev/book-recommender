@@ -30,9 +30,10 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from config import KBConfig  # importing config also loads .env
+from config import KBConfig, RerankConfig  # importing config also loads .env
 from isbn import to_isbn10, to_isbn13
 from models import ReviewDoc
+from tools.rerank import rerank
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ def get_reviews_and_guides(
     top_k: int = 5,
     knowledge_base_id: str | None = None,
     region: str | None = None,
+    rerank_config: RerankConfig | None = None,
     client: Any | None = None,
 ) -> list[ReviewDoc]:
     """Return up to `top_k` Knowledge Base passages about the book `isbn`.
@@ -90,11 +92,15 @@ def get_reviews_and_guides(
     client = client or boto3.client(
         "bedrock-agent-runtime", region_name=region or kb.region
     )
+    rcfg = rerank_config or RerankConfig.from_env()
+    # Over-fetch when reranking, so the rerank stage has candidates to reorder.
+    fetch_k = min(top_k * rcfg.overfetch, MAX_RESULTS) if rcfg.enabled else min(top_k, MAX_RESULTS)
     search_config = {
-        "numberOfResults": min(top_k, MAX_RESULTS),
+        "numberOfResults": fetch_k,
         "filter": _isbn_filter(isbn13),
         # The KB's default reranking keeps only the single best passage of a
-        # book. Turn it off so every passage of the book comes back.
+        # book. Turn it off so every passage of the book comes back; our own
+        # rerank stage (below) reorders them when enabled.
         "rerankingModelType": "NONE",
     }
     try:
@@ -135,7 +141,10 @@ def get_reviews_and_guides(
         logger.info("get_reviews_and_guides: no KB passages for ISBN %s", isbn13)
 
     ranked = sorted(docs.values(), key=lambda d: d.score, reverse=True)
-    return ranked[:top_k]
+    query = (question or "").strip() or DEFAULT_QUESTION
+    # Reranking (when enabled) reorders passages by relevance to the question;
+    # disabled, this is `ranked[:top_k]` — the retrieval order, unchanged.
+    return rerank(query, ranked, lambda d: d.text, top_n=top_k, config=rcfg, client=client)
 
 
 def _isbn_filter(isbn13: str) -> dict:
