@@ -11,6 +11,10 @@ langgraph>=1.2.22
 # find_similar_by_bookshelf). Optional: active only when LANGSMITH_TRACING=true.
 # Usually already present transitively via langgraph -> langchain-core.
 langsmith>=0.1.0
+# Optional: ship the structured observability logs straight to CloudWatch Logs
+# when OBS_CLOUDWATCH_LOG_GROUP is set. Without it, JSON logs go to stdout (which
+# the CloudWatch agent / awslogs driver ships on EC2/ECS).
+watchtower>=3.0.0
 
 # Web API (catalog / book details / bookshelf). Serves the React SPA too.
 fastapi>=0.115.0

@@ -38,7 +38,7 @@ from typing import Any, Callable, TypedDict
 import anthropic
 
 from config import AgentConfig  # importing config also loads .env
-from observability import graph_run_config
+from observability import call_model, graph_run_config
 
 logger = logging.getLogger(__name__)
 
@@ -310,7 +310,9 @@ def _default_vision() -> Vision:
     def call(image_b64: str, media_type: str) -> str:
         nonlocal client
         client = client or anthropic.Anthropic()
-        resp = client.messages.create(
+        resp = call_model(
+            client,
+            "parse_bookshelf_vision",
             model=cfg.model,
             max_tokens=2048,
             system=VISION_SYSTEM,

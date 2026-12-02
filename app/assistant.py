@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import anthropic
 
 from config import AssistantConfig
+from observability import call_model
 from tools.agent_tools import PRESENT_TOOL, TOOLS, ToolContext, run_tool
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,9 @@ def run_assistant(
 
     for _ in range(config.max_tool_rounds):
         try:
-            response = client.messages.create(
+            response = call_model(
+                client,
+                "assistant_turn",
                 model=config.model,
                 max_tokens=config.max_tokens,
                 system=config.system_prompt,

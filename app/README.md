@@ -283,16 +283,27 @@ All optional, via `.env` or environment:
 | `LANGSMITH_TRACING` | `false` | Trace the LangGraph tools to LangSmith (`true` to enable). |
 | `LANGSMITH_API_KEY` | — | Required when tracing is enabled. |
 | `LANGSMITH_PROJECT` | — | Groups the traces under a project name. |
+| `OBS_CLOUDWATCH_LOG_GROUP` | — | Also push the JSON logs to this CloudWatch log group. |
+| `OBS_CLOUDWATCH_STREAM` | `app` | CloudWatch log stream name. |
 
-### Observability (LangSmith)
+### Observability
 
-The two LangGraph tools (`parse_bookshelf`, `find_similar_by_bookshelf`) are
-traced to [LangSmith](https://smith.langchain.com) automatically once tracing is
-enabled — nodes, the parallel per-cluster fan-out, timings and errors all show
-as a nested trace. Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and
-`LANGSMITH_PROJECT` in `.env`; `observability.py` labels each graph run with a
-name, tags and non-sensitive metadata (sizes/counts only). Off by default.
-Traces leave AWS for a third-party service, so keep user content out of metadata.
+**Request tracing + model-call logs (always on).** Every request gets a
+`trace_id` (a UUID, or an inbound `X-Request-Id`), held in a context variable and
+returned as the `X-Request-Id` response header. Each call to the model is logged
+as one JSON line via `observability.py` — **request type, model, input/output
+token counts, latency, stop reason**, plus the `trace_id` and `user_id` — and
+**never the prompt**. Logs go to stdout (shipped to CloudWatch by the agent on
+EC2/ECS); set `OBS_CLOUDWATCH_LOG_GROUP` to also push them straight to CloudWatch
+Logs via `watchtower`.
+
+**LangSmith (LangGraph tools, optional).** The two LangGraph tools
+(`parse_bookshelf`, `find_similar_by_bookshelf`) are traced to
+[LangSmith](https://smith.langchain.com) automatically once tracing is enabled —
+nodes, the parallel per-cluster fan-out, timings and errors as a nested trace,
+tagged with the request's `trace_id`. Set `LANGSMITH_TRACING=true`,
+`LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`. Off by default; traces leave AWS for
+a third-party service, so keep user content out of metadata.
 
 ## Notes
 

@@ -65,7 +65,7 @@ from langgraph.types import Send
 from config import AgentConfig  # importing config also loads .env
 from isbn import to_isbn13
 from models import Book, SimilarBook
-from observability import graph_run_config
+from observability import call_model, graph_run_config
 from tools.find_similar import FindSimilarError
 from tools.find_similar import find_similar as _find_similar
 
@@ -492,7 +492,9 @@ def _default_llm() -> LLM:
         nonlocal client
         client = client or anthropic.Anthropic()
         # No `temperature`: this SDK build doesn't accept it (see module doc).
-        resp = client.messages.create(
+        resp = call_model(
+            client,
+            "bookshelf_clustering",
             model=cfg.model,
             # Room for the cluster JSON of a whole library (every ISBN is echoed).
             max_tokens=4096,

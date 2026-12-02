@@ -19,6 +19,7 @@ Then open http://localhost:8000/
 from __future__ import annotations
 
 import os
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -66,6 +67,7 @@ from tools.find_similar_by_bookshelf import (
 import agent_store
 from assistant import AssistantError, run_assistant
 from config import AssistantConfig
+from observability import bind_request
 from tools.agent_tools import ToolContext
 from tools.parse_bookshelf import ParseBookshelfError, parse_bookshelf
 from quota import QuotaExceeded, enforce_quota
@@ -112,7 +114,35 @@ async def lifespan(app: FastAPI):
         pool.close()
 
 
-app = FastAPI(title="Book Recommender API", version="0.2.0", lifespan=lifespan)
+async def _bind_observability_context(
+    request: Request, user: dict | None = Depends(current_user)
+) -> None:
+    """Bind the request's trace id (set by the trace middleware) and user id into
+    the observability context, so model-call logs carry both. Runs for every
+    request; `current_user` is None when not signed in."""
+    bind_request(
+        trace_id=getattr(request.state, "trace_id", None),
+        user_id=(user or {}).get("user_id"),
+    )
+
+
+app = FastAPI(
+    title="Book Recommender API",
+    version="0.2.0",
+    lifespan=lifespan,
+    dependencies=[Depends(_bind_observability_context)],
+)
+
+
+@app.middleware("http")
+async def _trace_middleware(request: Request, call_next):
+    """Give every request a trace id (honouring an inbound X-Request-Id) and echo
+    it back in the response, so a result can be correlated with its logs."""
+    tid = request.headers.get("x-request-id") or str(uuid.uuid4())
+    request.state.trace_id = tid
+    response = await call_next(request)
+    response.headers["X-Request-Id"] = tid
+    return response
 
 # Session cookie: HTTP-only + signed. same_site=lax is fine for a same-origin SPA;
 # https_only stays off for local http dev (turn on behind TLS in production).

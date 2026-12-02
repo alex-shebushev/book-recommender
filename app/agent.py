@@ -12,6 +12,7 @@ from __future__ import annotations
 import anthropic
 
 from config import AgentConfig
+from observability import call_model
 
 
 class AgentError(RuntimeError):
@@ -51,7 +52,7 @@ class Agent:
         self.messages.append({"role": "user", "content": user_message})
 
         try:
-            response = self.client.messages.create(**self._request_kwargs())
+            response = call_model(self.client, "agent_chat", **self._request_kwargs())
         except anthropic.APIError:
             # Keep history consistent: drop the user turn we optimistically added
             # so a retry doesn't stack duplicate user messages.
