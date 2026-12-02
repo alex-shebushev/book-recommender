@@ -68,6 +68,69 @@ def load_recent_messages(session_id: int, k_messages: int) -> list[dict]:
     return trimmed
 
 
+# How many recent turns the UI's history endpoint returns at most. The model's
+# own context window is AGENT_HISTORY_K *messages* (see load_recent_messages);
+# the UI may show a few more, flagging the ones outside that window.
+DEFAULT_DISPLAY_TURNS = 20
+
+
+def _history_turn(row: dict) -> dict:
+    """Map an `agent_turns` row to the shape the UI renders a past turn from.
+
+    The stored `output` JSON already holds {reply, recommendations, unverified,
+    tool_trace, notes} (the same fields as AssistantReply), so re-rendering a past
+    turn needs no agent call — just the row.
+    """
+    output = row.get("output") or {}
+    return {
+        "user_input": row.get("user_input") or "",
+        "created_at": row.get("created_at"),
+        "reply": output.get("reply") or "",
+        "recommendations": output.get("recommendations") or [],
+        "unverified": output.get("unverified") or [],
+        "tool_trace": output.get("tool_trace") or [],
+        "notes": output.get("notes") or [],
+    }
+
+
+def latest_session_with_turns(
+    user_id: int, limit: int = DEFAULT_DISPLAY_TURNS
+) -> tuple[int | None, list[dict]]:
+    """The user's most-recent conversation and its last `limit` turns, oldest
+    first — what the assistant popup shows on open so the conversation persists
+    across reloads. Returns (None, []) when the user has no history.
+
+    Scoped to `user_id`: one reader never sees another's conversations.
+    """
+    with pool.connection() as conn:
+        sess = conn.execute(
+            "SELECT session_id FROM agent_sessions WHERE user_id = %s "
+            "ORDER BY updated_at DESC, session_id DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        if not sess:
+            return None, []
+        session_id = sess["session_id"]
+        rows = conn.execute(
+            "SELECT user_input, output, created_at FROM agent_turns "
+            "WHERE session_id = %s ORDER BY created_at DESC, turn_id DESC LIMIT %s",
+            (session_id, limit),
+        ).fetchall()
+    rows.reverse()  # chronological order for display
+    return session_id, [_history_turn(r) for r in rows]
+
+
+def clear_user_memory(user_id: int) -> int:
+    """Delete all of one user's assistant memory (every session; turns cascade via
+    the FK). Returns the number of sessions removed. Scoped to `user_id`, so it
+    never touches another reader's conversations or any other table."""
+    with pool.connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM agent_sessions WHERE user_id = %s", (user_id,)
+        )
+        return cur.rowcount
+
+
 def append_turn(session_id: int, user_input: str, output: dict[str, Any]) -> int:
     """Store one completed turn and touch the session.
 

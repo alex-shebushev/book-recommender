@@ -54,6 +54,13 @@ export const getShelfRecommendations = (id) => getJSON(`${BASE}/shelves/${id}/re
 // start a new one. The call can take ~10–40 s (tool-using agent).
 export const sendAssistant = (body) => send("POST", `${BASE}/assistant`, body);
 
+// The reader's most-recent conversation, shown when the popup opens. Returns
+// { session_id, history_k, turns } — session_id is null when there's no history.
+export const getAssistantHistory = () => getJSON(`${BASE}/assistant/history`);
+
+// Delete all of the reader's assistant conversations (irreversible). 204, no body.
+export const clearAssistantMemory = () => send("DELETE", `${BASE}/assistant/memory`);
+
 // -- auth ---------------------------------------------------------------------
 
 export const signup = (body) => send("POST", `${BASE}/auth/signup`, body);

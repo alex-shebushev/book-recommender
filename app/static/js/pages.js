@@ -7,7 +7,7 @@ import {
   getBooks, getBook, getSimilar, getGenres, getShelf, putRating,
   getShelves, getShelfById, createShelf, renameShelf, deleteShelf,
   addBookToShelf, removeBookFromShelf, getLibraryRecommendations, getShelfRecommendations,
-  sendAssistant, parseBookshelfPhoto, bulkAddToShelf,
+  sendAssistant, getAssistantHistory, clearAssistantMemory, parseBookshelfPhoto, bulkAddToShelf,
 } from "./api.js";
 import { useAuth } from "./auth.js";
 
@@ -914,13 +914,13 @@ function AssistantRecCard({ r }) {
 
 // One completed exchange: the reader's message, the reply, the recommendation
 // cards (respecting the hide-excluded toggle), any notes, and the tool trace.
-function AssistantTurn({ turn, hide }) {
+function AssistantTurn({ turn, hide, stale }) {
   const [showTrace, setShowTrace] = React.useState(false);
   const recs = turn.recommendations || [];
   const { visible, allExcluded } = splitExcluded(recs, hide);
   const trace = turn.tool_trace || [];
   return html`
-    <div className="asst-turn">
+    <div className=${"asst-turn" + (stale ? " asst-turn-stale" : "")}>
       <div className="asst-msg asst-msg-user">${turn.user}</div>
       <div className="asst-msg asst-msg-bot">
         ${turn.reply && html`<p>${turn.reply}</p>`}
@@ -954,12 +954,40 @@ export function AssistantBox() {
   const [input, setInput] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState("");
+  const [loadingHistory, setLoadingHistory] = React.useState(false);
   const [hide] = useHideExcluded();
   const bodyRef = React.useRef(null);
+  const loadedRef = React.useRef(false);
 
   React.useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
   }, [turns, busy, open]);
+
+  // On first open, load the reader's most-recent conversation from memory so the
+  // popup shows it and typing continues that session. history_k marks how many
+  // messages the model actually replays, so older turns are flagged "out of memory".
+  React.useEffect(() => {
+    if (!open || !user || loadedRef.current) return;
+    loadedRef.current = true;
+    setLoadingHistory(true);
+    getAssistantHistory()
+      .then((h) => {
+        if (h.session_id) setSessionId(h.session_id);
+        const inCtxTurns = Math.ceil((h.history_k || 0) / 2);
+        const all = h.turns || [];
+        setTurns(all.map((t, i) => ({
+          user: t.user_input,
+          reply: t.reply,
+          recommendations: t.recommendations,
+          unverified: t.unverified,
+          tool_trace: t.tool_trace,
+          notes: t.notes,
+          inContext: i >= all.length - inCtxTurns,
+        })));
+      })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoadingHistory(false));
+  }, [open, user]);
 
   // Signed-in readers only: the API requires auth, so don't show the launcher at
   // all to signed-out visitors (all hooks above run first, so this is safe).
@@ -997,6 +1025,19 @@ export function AssistantBox() {
 
   const newChat = () => { setTurns([]); setSessionId(null); setErr(""); };
 
+  const clearMemory = async () => {
+    if (busy || loadingHistory) return;
+    if (!window.confirm("Delete all your assistant conversations? This can't be undone.")) return;
+    setErr("");
+    try {
+      await clearAssistantMemory();
+      setTurns([]);
+      setSessionId(null);
+    } catch (e) {
+      setErr(e.message);
+    }
+  };
+
   if (!open) {
     return html`<button className="asst-launcher" onClick=${() => setOpen(true)}
                         aria-label="Open the next-read assistant">✶ Next read</button>`;
@@ -1008,20 +1049,28 @@ export function AssistantBox() {
         <span className="asst-title">✶ What's my next read?</span>
         <span className="asst-header-actions">
           ${turns.length > 0 && html`<button className="asst-ghost" onClick=${newChat}>New chat</button>`}
+          <button className="asst-ghost asst-danger" onClick=${clearMemory}>Clear memory</button>
           <button className="asst-ghost" onClick=${() => setOpen(false)} aria-label="Close">✕</button>
         </span>
       </div>
 
       <div className="asst-body" ref=${bodyRef}>
-        ${turns.length === 0 && !busy &&
+        ${loadingHistory &&
+          html`<p className="asst-intro">Loading your recent conversation…</p>`}
+        ${!loadingHistory && turns.length === 0 && !busy &&
           html`<p className="asst-intro">${ASSISTANT_INTRO}</p>`}
-        ${turns.map((t, i) =>
-          t.pending
+        ${turns.map((t, i) => {
+          const divider = t.inContext && i > 0 && !turns[i - 1].inContext
+            ? html`<p className="asst-mem-divider" key=${"d" + i}>In the agent's memory ↓</p>`
+            : null;
+          const body = t.pending
             ? html`<div className="asst-turn" key=${i}>
                 <div className="asst-msg asst-msg-user">${t.user}</div>
                 <div className="asst-msg asst-msg-bot asst-thinking">Looking through the catalog…</div>
               </div>`
-            : html`<${AssistantTurn} key=${i} turn=${t} hide=${hide} />`)}
+            : html`<${AssistantTurn} key=${i} turn=${t} hide=${hide} stale=${t.inContext === false} />`;
+          return divider ? html`<${React.Fragment} key=${"f" + i}>${divider}${body}<//>` : body;
+        })}
         ${err && html`<p className="asst-error">${err}</p>`}
       </div>
 

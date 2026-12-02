@@ -6,6 +6,8 @@ is intentionally omitted this slice (deferred — see DESIGN.md §6 / OPEN_QUEST
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -231,3 +233,28 @@ class AssistantReply(BaseModel):
     unverified: list[str] = Field(default_factory=list)
     tool_trace: list[dict] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+class AssistantHistoryTurn(BaseModel):
+    """One past turn, rebuilt from storage so the popup can re-render it without
+    re-running the agent. Same fields as a live reply, plus the reader's own
+    message (`user_input`) and when it happened."""
+
+    user_input: str
+    reply: str = ""
+    recommendations: list[AssistantRecommendation] = Field(default_factory=list)
+    unverified: list[str] = Field(default_factory=list)
+    tool_trace: list[dict] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+
+class AssistantHistory(BaseModel):
+    """The reader's most-recent conversation for the popup to show on open.
+    `history_k` is how many messages the model actually replays into context, so
+    the UI can flag turns that fall outside that window. `session_id` is None when
+    the reader has no history."""
+
+    session_id: int | None = None
+    history_k: int
+    turns: list[AssistantHistoryTurn] = Field(default_factory=list)

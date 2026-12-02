@@ -33,6 +33,7 @@ from db import pool
 from isbn import to_isbn10, to_isbn13
 from models import Book, SimilarBook
 from schemas import (
+    AssistantHistory,
     AssistantRecommendation,
     AssistantReply,
     AssistantRequest,
@@ -861,6 +862,32 @@ def assistant_turn(body: AssistantRequest, user: dict = Depends(require_user)) -
         tool_trace=result.tool_trace,
         notes=notes,
     )
+
+
+@app.get("/api/assistant/history", response_model=AssistantHistory)
+def assistant_history(user: dict = Depends(require_user)) -> AssistantHistory:
+    """The caller's most-recent conversation, so the popup can show it on open.
+
+    A cheap DB read (no agent/LLM call). `history_k` lets the UI flag which turns
+    fall outside the model's replayed context window.
+    """
+    session_id, turns = agent_store.latest_session_with_turns(user["user_id"])
+    return AssistantHistory(
+        session_id=session_id,
+        history_k=_assistant_config.history_k,
+        turns=turns,
+    )
+
+
+@app.delete("/api/assistant/memory", status_code=204)
+def clear_assistant_memory(user: dict = Depends(require_user)) -> Response:
+    """Delete all of the caller's assistant conversations (their sessions + turns).
+
+    Scoped to the signed-in user: it never touches another reader's memory or any
+    other table (the catalog, shelves, etc. are untouched). Irreversible.
+    """
+    agent_store.clear_user_memory(user["user_id"])
+    return Response(status_code=204)
 
 
 # -- React SPA (static files + deep-link fallback) ----------------------------
