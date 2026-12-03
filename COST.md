@@ -31,7 +31,7 @@ Cost estimate and teardown for the Book Recommender AWS deployment.
 **With the EC2 Free Tier** (750 `t3.micro` hours/month free for the first 12 months, ~1 instance): **≈ $16 / month**.
 
 ## Non-AWS cost
-- **Anthropic API (Claude Sonnet)** — the agent and bookshelf recommendations call Claude via `ANTHROPIC_API_KEY` (not Bedrock). Usage-based, roughly **$0.05–0.30 per assistant/recommendation request**. A demo is a few dollars; the per-user **1,000/day** request quota caps the worst case.
+- **Anthropic API (Claude Sonnet)** — the agent and bookshelf recommendations call Claude via `ANTHROPIC_API_KEY` (not Bedrock). Usage-based, roughly **$0.05–0.30 per assistant/recommendation request**. A demo is a few dollars; the per-user **1,000,000 tokens/day** quota (and a **1,000,000,000/day** global cap) caps the worst case.
 - **Bedrock Retrieve** (KB queries) — query-embedding cost is a fraction of a cent per call; negligible at demo volume.
 
 ## Key takeaways

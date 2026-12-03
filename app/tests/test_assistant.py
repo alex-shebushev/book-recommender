@@ -10,6 +10,7 @@ replayed history, and the max-rounds cap. The data tools aren't exercised here
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from assistant import _clean_picks, run_assistant
 from config import AssistantConfig
@@ -133,6 +134,21 @@ class RunAssistantTest(unittest.TestCase):
         result = run_assistant("loop", [], CTX, cfg, client=client)
         self.assertTrue(result.truncated)
         self.assertEqual(len(client.messages.calls), 3)
+
+    def test_tokens_summed_across_rounds(self):
+        present = _present([{"isbn": "1", "why": "x"}])
+        present.usage = SimpleNamespace(input_tokens=100, output_tokens=20)
+        final = _text("done")
+        final.usage = SimpleNamespace(input_tokens=30, output_tokens=5)
+        client = _FakeClient([present, final])
+        result = run_assistant("x", [], CTX, CFG, client=client)
+        self.assertEqual(result.tokens, 155)
+
+    def test_tokens_zero_when_usage_absent(self):
+        # The API may not report usage; the quota treats that as 0 tokens.
+        client = _FakeClient([_text("hi")])
+        result = run_assistant("x", [], CTX, CFG, client=client)
+        self.assertEqual(result.tokens, 0)
 
 
 if __name__ == "__main__":

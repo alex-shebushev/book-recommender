@@ -38,6 +38,9 @@ class AssistantResult:
     picks: list[dict] = field(default_factory=list)       # [{isbn, why}]
     tool_trace: list[dict] = field(default_factory=list)   # [{tool, input}]
     truncated: bool = False
+    # Model tokens (input + output) spent across every round of this turn, for
+    # the daily quota (see quota.record_usage). 0 when the API reports no usage.
+    tokens: int = 0
 
 
 def run_assistant(
@@ -62,6 +65,7 @@ def run_assistant(
     picks: list[dict] = []
     last_text = ""
     truncated = False
+    total_tokens = 0
 
     for _ in range(config.max_tool_rounds):
         try:
@@ -76,6 +80,8 @@ def run_assistant(
             )
         except anthropic.APIError as e:
             raise AssistantError(f"The assistant is unavailable right now: {e}") from e
+
+        total_tokens += _usage_tokens(response)
 
         if response.stop_reason == "refusal":
             raise AssistantError("The model declined to respond to that.")
@@ -92,7 +98,11 @@ def run_assistant(
         if not tool_uses:
             # No tools requested: this response is the final spoken reply.
             return AssistantResult(
-                reply=last_text, picks=picks, tool_trace=tool_trace, truncated=truncated
+                reply=last_text,
+                picks=picks,
+                tool_trace=tool_trace,
+                truncated=truncated,
+                tokens=total_tokens,
             )
 
         tool_results = []
@@ -117,6 +127,7 @@ def run_assistant(
         picks=picks,
         tool_trace=tool_trace,
         truncated=True,
+        tokens=total_tokens,
     )
 
 
@@ -135,6 +146,14 @@ def _assistant_content(response: anthropic.types.Message) -> list[dict]:
 
 def _text(response: anthropic.types.Message) -> str:
     return "".join(b.text for b in response.content if b.type == "text").strip()
+
+
+def _usage_tokens(response) -> int:
+    """Input + output tokens the API reports for one response (0 if absent)."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0
+    return (getattr(usage, "input_tokens", 0) or 0) + (getattr(usage, "output_tokens", 0) or 0)
 
 
 def _clean_picks(tool_input: dict) -> list[dict]:

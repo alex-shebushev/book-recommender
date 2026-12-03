@@ -67,11 +67,11 @@ from tools.find_similar_by_bookshelf import (
 
 import agent_store
 from assistant import AssistantError, run_assistant
-from config import AssistantConfig
+from config import AssistantConfig, QuotaConfig
 from observability import bind_request
 from tools.agent_tools import ToolContext
 from tools.parse_bookshelf import ParseBookshelfError, parse_bookshelf
-from quota import QuotaExceeded, enforce_quota
+from quota import QuotaExceeded, check_quota, record_usage
 from logging_setup import setup_logging
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -97,6 +97,8 @@ GENRE_LIMIT = 30
 
 # Settings for the conversational "next read" assistant (model, history window).
 _assistant_config = AssistantConfig.from_env()
+# Daily token quotas (per-user + global) for the assistant endpoint.
+_quota_config = QuotaConfig.from_env()
 
 # Bookshelf-photo import: processed in memory only (no S3). Size cap + types.
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -812,11 +814,17 @@ def assistant_turn(body: AssistantRequest, user: dict = Depends(require_user)) -
     if not message:
         raise HTTPException(status_code=400, detail="Tell me what you're in the mood to read.")
 
-    # Daily request quota (per-user + global). Counted before the expensive
-    # agent run; a rejected request is not counted. 429 when a limit is hit.
+    # Daily token quota (per-user + global). The turn's token cost isn't known
+    # until it runs, so we only *check* here (read-only): refuse with 429 when a
+    # cap is already reached. The real cost is recorded after the run, below.
     with pool.connection() as conn:
         try:
-            enforce_quota(conn, uid)
+            check_quota(
+                conn,
+                uid,
+                per_user_limit=_quota_config.per_user_daily_tokens,
+                global_limit=_quota_config.global_daily_tokens,
+            )
         except QuotaExceeded as e:
             raise HTTPException(status_code=429, detail=str(e))
 
@@ -836,6 +844,8 @@ def assistant_turn(body: AssistantRequest, user: dict = Depends(require_user)) -
 
     with pool.connection() as conn:
         recs, unverified = _validate_picks(conn, uid, result.picks)
+        # Meter this turn's real token cost against the daily quota.
+        record_usage(conn, uid, result.tokens)
 
     notes: list[str] = []
     if unverified:

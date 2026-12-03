@@ -153,6 +153,32 @@ class RerankConfig:
         )
 
 
+# Daily token quotas for the assistant endpoint (see quota.py). Both are per UTC
+# day and measured in model tokens (input + output): per-user caps one reader,
+# global caps everyone together. A turn's real cost is metered after it runs.
+DEFAULT_PER_USER_DAILY_TOKENS = 1_000_000
+DEFAULT_GLOBAL_DAILY_TOKENS = 1_000_000_000
+
+
+@dataclass(frozen=True)
+class QuotaConfig:
+    """Daily token caps enforced by quota.py (env-configurable)."""
+
+    per_user_daily_tokens: int = DEFAULT_PER_USER_DAILY_TOKENS
+    global_daily_tokens: int = DEFAULT_GLOBAL_DAILY_TOKENS
+
+    @classmethod
+    def from_env(cls) -> "QuotaConfig":
+        return cls(
+            per_user_daily_tokens=int(
+                os.getenv("QUOTA_PER_USER_DAILY_TOKENS", str(DEFAULT_PER_USER_DAILY_TOKENS))
+            ),
+            global_daily_tokens=int(
+                os.getenv("QUOTA_GLOBAL_DAILY_TOKENS", str(DEFAULT_GLOBAL_DAILY_TOKENS))
+            ),
+        )
+
+
 @dataclass(frozen=True)
 class AgentConfig:
     """Runtime settings for the agent loop."""
