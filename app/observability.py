@@ -12,10 +12,10 @@ Three jobs:
    context. It deliberately **never logs the prompt** (system/messages): only the
    call's shape and cost are recorded.
 
-3. **Shipping.** Logs are structured JSON on a dedicated logger. They go to stdout
-   (which the CloudWatch agent / awslogs driver ships on EC2/ECS) and, when
-   `OBS_CLOUDWATCH_LOG_GROUP` is set and `watchtower` is installed, straight to
-   CloudWatch Logs as well.
+3. **Shipping.** Logs are structured JSON on the `bookrec.obs` logger, which
+   propagates to the app's root logging. `logging_setup.setup_logging()` owns the
+   handlers (stdout, plus CloudWatch via watchtower when `CLOUDWATCH_LOG_GROUP`
+   is set), so this module adds no handler of its own — one shipping pipeline.
 
 Also holds the LangSmith run-config helper for the LangGraph tools.
 """
@@ -25,7 +25,6 @@ import contextvars
 import json
 import logging
 import os
-import sys
 import time
 import uuid
 from typing import Any
@@ -75,48 +74,22 @@ def bind_request(trace_id: str | None = None, user_id: Any | None = None) -> str
     return tid
 
 
-# -- structured logging (stdout JSON + optional CloudWatch) -------------------
+# -- structured logging ------------------------------------------------------
+# logging_setup.setup_logging() configures the handlers once on the root logger
+# (stdout, plus CloudWatch via watchtower when CLOUDWATCH_LOG_GROUP is set). This
+# logger keeps no handler of its own and propagates to root, so there is a single
+# shipping pipeline — no separate OBS_CLOUDWATCH_* path.
 
 _logger = logging.getLogger("bookrec.obs")
-_configured = False
-
-
-def _configure() -> None:
-    global _configured
-    if _configured:
-        return
-    _logger.setLevel(logging.INFO)
-    _logger.propagate = False  # own handlers only; don't double-log via root
-
-    stdout = logging.StreamHandler(sys.stdout)
-    stdout.setFormatter(logging.Formatter("%(message)s"))  # message is already JSON
-    _logger.addHandler(stdout)
-
-    group = os.getenv("OBS_CLOUDWATCH_LOG_GROUP")
-    if group:
-        try:
-            import watchtower  # optional dependency
-
-            cw = watchtower.CloudWatchLogHandler(
-                log_group_name=group,
-                stream_name=os.getenv("OBS_CLOUDWATCH_STREAM", "app"),
-            )
-            cw.setFormatter(logging.Formatter("%(message)s"))
-            _logger.addHandler(cw)
-        except Exception as exc:  # pragma: no cover - env/credentials dependent
-            _logger.warning(
-                json.dumps({"event": "cloudwatch_handler_failed", "error": str(exc)})
-            )
-    _configured = True
+_logger.setLevel(logging.INFO)
 
 
 def log_event(event: str, **fields: Any) -> None:
     """Emit one structured JSON log line with the current trace/user context.
 
     None-valued fields are dropped. Never pass prompt text or other sensitive
-    content here — logs may ship to CloudWatch.
+    content here — logs may ship to CloudWatch via the app's root logging.
     """
-    _configure()
     record: dict[str, Any] = {
         "ts": time.time(),
         "event": event,

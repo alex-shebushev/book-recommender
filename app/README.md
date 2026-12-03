@@ -283,8 +283,8 @@ All optional, via `.env` or environment:
 | `LANGSMITH_TRACING` | `false` | Trace the LangGraph tools to LangSmith (`true` to enable). |
 | `LANGSMITH_API_KEY` | — | Required when tracing is enabled. |
 | `LANGSMITH_PROJECT` | — | Groups the traces under a project name. |
-| `OBS_CLOUDWATCH_LOG_GROUP` | — | Also push the JSON logs to this CloudWatch log group. |
-| `OBS_CLOUDWATCH_STREAM` | `app` | CloudWatch log stream name. |
+| `CLOUDWATCH_LOG_GROUP` | — | Ship all app logs (incl. the JSON observability lines) to this CloudWatch log group. |
+| `CLOUDWATCH_LOG_STREAM` | hostname | CloudWatch log stream name. |
 
 ### Observability
 
@@ -293,9 +293,9 @@ All optional, via `.env` or environment:
 returned as the `X-Request-Id` response header. Each call to the model is logged
 as one JSON line via `observability.py` — **request type, model, input/output
 token counts, latency, stop reason**, plus the `trace_id` and `user_id` — and
-**never the prompt**. Logs go to stdout (shipped to CloudWatch by the agent on
-EC2/ECS); set `OBS_CLOUDWATCH_LOG_GROUP` to also push them straight to CloudWatch
-Logs via `watchtower`.
+**never the prompt**. These lines propagate to the app's root logging, so they
+ship wherever it ships: stdout, and — when `CLOUDWATCH_LOG_GROUP` is set —
+CloudWatch Logs via `watchtower` (configured once in `logging_setup.py`).
 
 **LangSmith (LangGraph tools, optional).** The two LangGraph tools
 (`parse_bookshelf`, `find_similar_by_bookshelf`) are traced to
