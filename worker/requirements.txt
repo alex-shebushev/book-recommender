@@ -1,0 +1,8 @@
+# Book Recommender — ingestion worker.
+# Reuses the app's dependencies (anthropic, boto3, langgraph, psycopg, pydantic,
+# dotenv, observability/watchtower) and adds document parsers for PDF/doc uploads.
+-r ../app/requirements.txt
+
+# Upload normalization (S3 book-data-source/ -> text) for the extract step.
+pypdf>=4.0
+python-docx>=1.1

@@ -58,5 +58,24 @@ services:
     ports:
       - "${APP_PORT:-8000}:8000"
 
+  # The ingestion worker (incremental KB + catalog updates). Separate app, but it
+  # reuses app/ code, so its build context is this directory (see worker/Dockerfile).
+  # Runs the schedule loop; for a one-off run use: docker compose run --rm worker python -m worker --once
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: bookrec-worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    env_file:
+      # Same config/secrets as the app, plus the NYT key + INGEST_* + AWS/KB vars.
+      - path: ./app/.env
+        required: false
+
 volumes:
   pgdata:
