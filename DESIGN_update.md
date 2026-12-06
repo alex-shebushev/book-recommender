@@ -13,9 +13,15 @@ the catalog from the existing KB) to **incremental updates** that add new books
 to both the Knowledge Base and the database over time, from **two sources** that
 feed **one shared pipeline**:
 
-1. **Scheduled service feed** — a service that publishes new-book info / reviews.
+1. **Scheduled feed — the NYT Books API** (`/lists/*`, bestseller / notable lists).
+   Free self-serve API key; each list entry carries a short editorial blurb
+   (the review text) plus `primary_isbn13` / `primary_isbn10`. Curated, not
+   comprehensive — which suits a test project. Pulled on a schedule (no push).
 2. **Upload endpoint** — admin uploads a doc/PDF with a book description (also
-   covers the "load data in docs/PDF format" requirement).
+   covers the "load data in docs/PDF format" requirement). The endpoint does **not**
+   process synchronously: it **drops the file into S3 `book-data-source/`**, and the
+   worker picks it up on its next scheduled pass. So the S3 folder is the durable
+   hand-off between the API (producer) and the worker (consumer).
 
 Both sources funnel into the same core; they differ only in how they produce the
 raw text.
@@ -29,24 +35,47 @@ Open Library API).
 ## 2. Core data flow — one extraction, two renderers
 
 ```
-[scheduled feed]  ─┐
-                   ├─►  raw text  ─►  LLM extract  ─►  ONE validated
-[upload (pdf/doc)]─┘                                    canonical record
-                                                            ├─ render KB doc (.txt + .metadata.json) ─► S3
-                                                            └─ render DB row ─► Postgres upsert
-                                               (after the batch) ─► Bedrock StartIngestionJob
+[NYT Books API]   ─┐
+                   ├─► raw text ─► extract+validate ─► enrich/resolve ISBN ─► dedup ─► write ─┐
+[S3 book-data-src]─┘      (skip)          (skip)              (skip)          (skip)           │
+                                                                                              ▼
+                                                      (after the whole batch) one Bedrock StartIngestionJob,
+                                                      wait for COMPLETE, then advance the watermark
 ```
 
-- The **canonical record is the single source of truth**; the KB document and the
-  DB row are both renderings of it, so the two descriptions can never drift.
-- **LLM extraction** turns messy feed/review/PDF text into the canonical schema —
-  a genuine structured-extraction step (AI-workflow pillar). Output is validated
-  (e.g. pydantic); invalid records are **quarantined**, not ingested.
-- **Open Library** is the *canonicalizer*: resolve/confirm the ISBN and enrich
-  metadata (pages, year, subjects→genres, cover).
-- **PDF/doc uploads are normalized** (pypdf / python-docx → text) through the same
-  core into the standard `.txt + .metadata.json` format. We do **not** let Bedrock
-  ingest raw PDFs — that would lack the ISBN sidecar and break catalog resolution.
+The pipeline is a per-record pass over both sources, run entirely inside the
+single-job lock (§5). Each step can **skip** the current book and continue the
+batch — there is **no quarantine store**; a skip is just logged with its reason.
+
+1. **Collect** inputs newer than the watermark (§6): NYT lists in the date window;
+   S3 `book-data-source/` objects by `LastModified`.
+2. **Normalize + extract → validate.** PDFs/docs are normalized to text first
+   (pypdf / python-docx). An LLM turns messy text into the canonical schema — the
+   genuine structured-extraction step (AI-workflow pillar); NYT entries are already
+   structured, so there it mostly maps fields and normalizes the blurb. Output is
+   validated (pydantic). **Invalid → skip + log.**
+3. **Enrich + resolve ISBN** via Open Library (the *canonicalizer*: pages, year,
+   subjects→genres, cover). When the ISBN is missing, resolve by **exact title +
+   author(s)**: exactly **one** matching Open Library *work* ⇒ adopt that work's
+   canonical/primary-edition ISBN-13; **zero or multiple works ⇒ skip + log**.
+4. **Dedup by ISBN** against Postgres. **Existing ISBN ⇒ skip** (v1 is skip-only;
+   it does not refresh an existing book's review). A new ISBN proceeds.
+5. **Write** the new record: upsert the Postgres row **and** render the KB document
+   (`book-data/<isbn>.txt` + `.metadata.json`) to S3. The **canonical record is the
+   single source of truth**; both the DB row and the KB doc are renderings of it, so
+   the two descriptions can never drift. We **never** let Bedrock ingest raw PDFs —
+   that would lack the ISBN sidecar and break catalog resolution (§7).
+6. **Update the KB — last step.** After the whole batch, fire **one**
+   `StartIngestionJob` (fencing re-check first, §5), **poll `GetIngestionJob` until
+   `COMPLETE`**, then advance the watermark (§6). Advancing only after the
+   ingestion completes keeps the watermark honest — if Bedrock ingestion fails, the
+   books aren't marked done and are retried next run. The 1h lock cap covers it.
+7. **No archiving needed.** Processed `book-data-source/` files are left in place;
+   the `LastModified` watermark (§6) is what prevents reprocessing, so there is no
+   move/processed-folder step.
+
+The worker's extraction/enrichment runs on **LangChain / LangGraph**, traced with
+**LangSmith** (consistent with the rest of the agent's observability).
 
 ---
 
@@ -58,17 +87,20 @@ Open Library API).
 - The ingestion **core logic is a shared Python package** imported by both the
   worker (executes it) and the API's upload endpoint (reuses validation/types).
   No duplicated logic.
-- **Coordination is through Postgres — the DB is the queue.** The API/feed write
-  `incomplete` records; the worker claims and processes them. No RPC between the
-  two services.
+- **No RPC between API and worker.** The hand-off is durable storage the worker
+  polls on its schedule: **S3 `book-data-source/`** for uploads and the **NYT API**
+  for the feed, both bounded by the single `last_sync` watermark (§6). The API never
+  calls the worker; it just drops a file in S3 and returns.
 
 ---
 
 ## 4. Trigger — schedule (queue idea dropped)
 
-- The worker runs an **internal schedule loop**: wake every N minutes → try to
-  acquire the single-job lock → if it wins, process all `incomplete` records →
-  release → sleep.
+- The worker runs an **internal schedule loop**: wake on its cadence → try to
+  acquire the single-job lock → if it wins, pull both sources since the watermark
+  (§6), process, update the KB, advance the watermark → release → sleep.
+- **Cadence: daily** by default (NYT lists refresh weekly, so daily is ample);
+  stored in the settings table (§6) so it's tunable without a redeploy.
 - A message-queue trigger (Postgres `LISTEN/NOTIFY`, or AWS SQS) was considered
   and **dropped** for simplicity. The durable `incomplete`-records table plus the
   schedule is sufficient.
@@ -130,16 +162,25 @@ settings(setting_name text primary key,
 ```
 Upsert via `INSERT … ON CONFLICT (setting_name) DO UPDATE`.
 
-**`last_sync` watermark — semantics that matter:**
-- **Per source:** `setting_name = "last_sync:<source>"` (uploads need none; a
-  second feed would get its own). 
-- **Advance from the service's timestamps, not the worker clock** — set it to the
-  max published/updated time of records actually ingested (avoids clock skew /
-  missed records).
-- **Advance only on success, at the end** — never at job start; a partial failure
-  must not move the watermark past unprocessed records.
-- **Fetch with a small overlap** (`published >= last_sync - epsilon`), not a strict
-  `>`; idempotency-by-ISBN makes the re-fetch harmless.
+**`last_sync` watermark — a single shared value (not per source):**
+One `last_sync` key drives both sources. This deliberately reverses an earlier
+"advance from each service's own timestamps, per source" idea — the two sources
+keep time on different clocks (NYT `published_date` is a weekly *list* date, often
+dated ahead to the upcoming Sunday; S3 `LastModified` is upload wall-clock), and a
+single value taking the max of both would let a future-dated NYT date poison the
+S3 filter and silently skip uploads. A worker-clock watermark + overlap avoids that
+and is simpler.
+
+- **One key:** `setting_name = "last_sync"` (worker-clock timestamp of the last
+  successful run).
+- **Both sources read a look-back window** `[last_sync − epsilon, now]`: NYT = the
+  list date(s) in that window; S3 = objects with `LastModified >= last_sync − epsilon`.
+- **Advance only on success, at the very end** — after the ingestion job reports
+  `COMPLETE` (§2 step 6) — never at job start; a partial failure must not move the
+  watermark past unprocessed records.
+- **Clamp the stored value to `≤ now()`** so no future NYT list date can poison it.
+- **Idempotency by ISBN** (§7) makes the overlap free — anything re-seen is skipped
+  at the dedup step; the watermark is an optimization, not the dedup mechanism.
 - **First run:** NULL / epoch ⇒ fetch everything, then self-advance.
 - Also holds other config: batch size, cadence, reclaim threshold.
 
@@ -151,8 +192,11 @@ Upsert via `INSERT … ON CONFLICT (setting_name) DO UPDATE`.
   ISBN (new edition) ⇒ separate record. No duplicate S3 docs or rows.
 - **Metadata sidecar** (`isbn`/`isbn13`/`title`/…) in the *exact* existing format,
   or `find_similar` can't resolve hits to the catalog.
-- **Batch one `StartIngestionJob`** per run — never one per book.
-- **Validation gate → quarantine** bad records so the vector store stays clean.
+- **Batch one `StartIngestionJob`** per run — never one per book — and wait for it
+  to report `COMPLETE` before advancing the watermark (§2 step 6).
+- **Skip + log, no quarantine store.** A record that fails validation or can't
+  resolve an ISBN is skipped and logged (reason + count to CloudWatch, §8); it is
+  not retained for reprocessing. Keeps the vector store clean without extra storage.
 - **`kb_catalog.json` = initial seed only**; the DB is authoritative after
   incremental runs; don't run the full-rebuild script over a live incremental DB.
 
@@ -166,8 +210,12 @@ Upsert via `INSERT … ON CONFLICT (setting_name) DO UPDATE`.
 - **Bedrock** ingestion (`StartIngestionJob` / `ListIngestionJobs`).
 - **IAM** for the worker: S3 put, `bedrock:StartIngestionJob`/`ListIngestionJobs`,
   RDS access.
-- **Secrets Manager** for the feed API key + the LLM key.
-- **CloudWatch** logs + a per-run audit record (ingested / quarantined counts).
+- **Secrets Manager** for the **NYT Books API key**, the LLM key, and the
+  **LangSmith API key**.
+- **CloudWatch** logs + a per-run audit record (ingested / skipped counts, with the
+  skip reason per record).
+- **LangSmith** tracing for the worker's LangGraph extraction/enrichment (same
+  observability as the agent's tools).
 
 ---
 
@@ -183,8 +231,17 @@ Several ideas were sketched in SQL Server terms; the project is **Postgres**:
 
 ## 10. New open questions (see OPEN_QUESTIONS.md)
 
-- **Concrete feed source** — still unchosen (the only external unknown).
-- **Cadence** — schedule interval (daily is a sensible default).
+Resolved during design:
+- **Feed source** — **NYT Books API** (`/lists/*`), free key in Secrets Manager (§1, §8).
+- **Cadence** — **daily**, stored in the settings table (§4, §6).
+- **Validation/ISBN failures** — **skip + log**, no quarantine store (§2, §7).
+- **Watermark** — **single `last_sync`** (worker clock + overlap), not per source (§6).
+- **KB update** — one batch `StartIngestionJob`, **wait for `COMPLETE`** before
+  advancing the watermark (§2 step 6).
+
+Still open:
+- **Open Library ISBN resolution confidence** — "exactly one *work* by exact title +
+  author" is the rule (§2); tune what counts as an exact match in implementation.
 - **Admin "run sync now" endpoint** — add for testing? (optional)
-- **SQS / managed queue** — deferred; LISTEN/NOTIFY + schedule is enough, SQS only
-  if we want a managed queue on the architecture diagram.
+- **SQS / managed queue** — deferred; schedule + the S3/DB hand-off is enough, SQS
+  only if we want a managed queue on the architecture diagram.
