@@ -1,0 +1,138 @@
+# Build the ingestion WORKER image, push it to ECR, and deploy it to its own EC2
+# (aliaksandr-shebushau-instance-3) as a self-scheduling loop container.
+#
+# Self-provisioning: this workflow installs Docker if missing and writes the
+# worker's env file on the box from GitHub secrets, so instance-3 needs no manual
+# setup. It does NOT touch the app or DB instances. The worker runs
+# `python -m worker` (the built-in daily schedule loop) under
+# `--restart unless-stopped`, so the schedule lives in the container. It reaches
+# AWS (Bedrock + S3 + CloudWatch) via instance-3's IAM role (BookRecWorkerRole).
+#
+# ── Required GitHub secrets ──
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  runner → build & push to ECR.
+#   WORKER_EC2_HOST       instance-3 public IP/DNS (Elastic IP keeps it stable).
+#   WORKER_EC2_SSH_KEY    instance-3's .pem private key contents.
+#   ANTHROPIC_API_KEY     worker extraction (Claude).
+#   NYT_BOOKS_API_KEY     NYT Books feed. OPTIONAL — if absent, the NYT source is
+#                         skipped and the worker runs the S3 source only.
+#   WORKER_DB_PASSWORD    password for the SHARED web-app database. Host/user/db are
+#                         set in `env:` below (172.31.29.248 / bookrec / bookrec) —
+#                         the SAME DB instance the web app uses.
+#
+# ── Still required OUTSIDE this workflow for ingestion to actually land ──
+#   * Migration 0008_ingest_jobs_settings.sql applied to the shared DB.
+#   * An S3 data source on the KB pointing at s3://kb-gde-aliaksandersh (book-data/),
+#     and BEDROCK_DATA_SOURCE_ID set to it (else leave blank to auto-discover).
+
+name: Deploy worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+      - "app/**"          # the worker reuses app/ code, so rebuild on app changes too
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch: {}
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: gde-aliaksandrsh-br-worker
+  BEDROCK_KB_ID: "YQUPN7XN9Q"
+  KB_S3_BUCKET: "kb-gde-aliaksandersh"
+  NYT_LIST: "hardcover-fiction"
+  BEDROCK_DATA_SOURCE_ID: "WLB75M2IBO"   # KB's S3-backed managed connector (book-data/ in kb-gde-aliaksandersh)
+  # Shared database — the SAME DB instance the web app uses (deploy.yml DB_HOST).
+  # Host/user/db live here; only the password is a secret (WORKER_DB_PASSWORD).
+  DB_HOST: "172.31.29.248"
+  DB_USER: "bookrec"
+  DB_NAME: "bookrec"
+  CLOUDWATCH_LOG_GROUP: "/bookrec/worker"
+  CLOUDWATCH_LOG_STREAM: "worker"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push worker image
+        run: |
+          set -euo pipefail
+          IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}"
+          # Build context is the repo root; the worker image copies app/ + worker/.
+          docker build -f worker/Dockerfile -t "$IMAGE:latest" -t "$IMAGE:${{ github.sha }}" .
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${{ github.sha }}"
+          {
+            echo "IMAGE=$IMAGE"
+            echo "REGISTRY=${{ steps.login-ecr.outputs.registry }}"
+          } >> "$GITHUB_ENV"
+
+      - name: Generate ECR token for the EC2 box
+        run: echo "ECR_TOKEN=$(aws ecr get-login-password --region ${{ env.AWS_REGION }})" >> "$GITHUB_ENV"
+
+      - name: Deploy to instance-3 (provision + run)
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          AWS_DEFAULT_REGION: ${{ env.AWS_REGION }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NYT_BOOKS_API_KEY: ${{ secrets.NYT_BOOKS_API_KEY }}
+          WORKER_DB_PASSWORD: ${{ secrets.WORKER_DB_PASSWORD }}
+          DB_HOST: ${{ env.DB_HOST }}
+          DB_USER: ${{ env.DB_USER }}
+          DB_NAME: ${{ env.DB_NAME }}
+          BEDROCK_KB_ID: ${{ env.BEDROCK_KB_ID }}
+          KB_S3_BUCKET: ${{ env.KB_S3_BUCKET }}
+          NYT_LIST: ${{ env.NYT_LIST }}
+          BEDROCK_DATA_SOURCE_ID: ${{ env.BEDROCK_DATA_SOURCE_ID }}
+        with:
+          host: ${{ secrets.WORKER_EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.WORKER_EC2_SSH_KEY }}
+          envs: ECR_TOKEN,REGISTRY,IMAGE,AWS_DEFAULT_REGION,CLOUDWATCH_LOG_GROUP,CLOUDWATCH_LOG_STREAM,ANTHROPIC_API_KEY,NYT_BOOKS_API_KEY,WORKER_DB_PASSWORD,DB_HOST,DB_USER,DB_NAME,BEDROCK_KB_ID,KB_S3_BUCKET,NYT_LIST,BEDROCK_DATA_SOURCE_ID
+          script_stop: true
+          script: |
+            set -eu
+            # 1. Install Docker on first run (idempotent).
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update -y -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io
+              sudo systemctl enable --now docker
+            fi
+            # 2. Write the worker env file from secrets (0600, root-owned).
+            umask 077
+            sudo tee /home/ubuntu/worker.env >/dev/null <<EOF
+            ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY
+            BEDROCK_KB_ID=$BEDROCK_KB_ID
+            KB_S3_BUCKET=$KB_S3_BUCKET
+            NYT_BOOKS_API_KEY=$NYT_BOOKS_API_KEY
+            NYT_LIST=$NYT_LIST
+            BEDROCK_DATA_SOURCE_ID=$BEDROCK_DATA_SOURCE_ID
+            AWS_REGION=$AWS_DEFAULT_REGION
+            AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
+            CLOUDWATCH_LOG_GROUP=$CLOUDWATCH_LOG_GROUP
+            CLOUDWATCH_LOG_STREAM=$CLOUDWATCH_LOG_STREAM
+            EOF
+            # 3. ECR login, pull, (re)run the worker (default CMD = schedule loop).
+            echo "$ECR_TOKEN" | sudo docker login --username AWS --password-stdin "$REGISTRY"
+            sudo docker pull "$IMAGE:latest"
+            sudo docker rm -f worker 2>/dev/null || true
+            sudo docker run -d --name worker --restart unless-stopped \
+              --env-file /home/ubuntu/worker.env \
+              -e DATABASE_URL="postgresql://$DB_USER:$WORKER_DB_PASSWORD@$DB_HOST:5432/$DB_NAME" \
+              "$IMAGE:latest"
+            sudo docker image prune -f || true
+            sudo docker ps --filter name=worker --format "deployed: {{.Image}}  {{.Status}}"
