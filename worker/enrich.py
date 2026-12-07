@@ -1,6 +1,6 @@
 """enrich — resolve/confirm the ISBN and fill metadata gaps via Open Library.
 
-Open Library is the canonicalizer (DESIGN_update §2 step 3):
+Open Library is the canonicalizer (DESIGN.md ingestion §2 step 3):
 
   * If the record already has an ISBN (NYT entries do), confirm it and derive the
     ISBN-10 key the catalog/KB use.

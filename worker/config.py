@@ -3,7 +3,7 @@
 Values come from environment variables (the app's `.env` is already loaded when
 any app module is imported — see app/config.py — so the same file supplies the
 NYT key, AWS creds and KB id). Defaults make a daily sync with a one-day
-look-back overlap, a 1h hard cap and a 70-minute reclaim threshold (DESIGN_update
+look-back overlap, a 1h hard cap and a 70-minute reclaim threshold (DESIGN.md ingestion
 §5–6).
 """
 from __future__ import annotations

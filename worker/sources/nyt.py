@@ -8,7 +8,7 @@ the blurb needs cleaning downstream.
 
 The API key is required and passed as the `api-key` query parameter (NYT's only
 auth mechanism). Everything is injectable (`fetcher`) so this runs offline in
-tests. See DESIGN_update.md §1.
+tests. See DESIGN.md §1.
 """
 from __future__ import annotations
 

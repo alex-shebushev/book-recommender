@@ -1,5 +1,5 @@
 """settings — the `settings` key/value table, incl. the single `last_sync`
-watermark (DESIGN_update §6).
+watermark (DESIGN.md ingestion §6).
 
 One shared `last_sync` (a worker-clock timestamp, UTC ISO-8601) drives both
 sources; the pipeline reads it, both sources scan `[last_sync - overlap, now]`,

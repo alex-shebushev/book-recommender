@@ -1,4 +1,4 @@
-"""jobs — the single-run lock, backed by the `jobs` table (DESIGN_update §5).
+"""jobs — the single-run lock, backed by the `jobs` table (DESIGN.md ingestion §5).
 
 At most one 'InProgress' row may exist (enforced by the partial unique index
 `jobs_one_inprogress`, created in migration 0006). Acquire = reclaim stale rows,

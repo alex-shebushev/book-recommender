@@ -1,7 +1,7 @@
 # Ingestion worker
 
 Incrementally extends the Bedrock Knowledge Base **and** the Postgres catalog from
-two sources through one pipeline (see [`../DESIGN_update.md`](../DESIGN_update.md)):
+two sources through one pipeline (see [`../DESIGN.md`](../DESIGN.md)):
 
 1. **NYT Books API** — the scheduled feed (bestseller list; blurb + ISBNs).
 2. **S3 `book-data-source/`** — PDF/doc uploads the worker consumes on its schedule.

@@ -1,6 +1,6 @@
 """bedrock — start ONE Knowledge Base ingestion job and wait for it to complete.
 
-The last pipeline step (DESIGN_update §2 step 6). After the batch's S3 docs are
+The last pipeline step (DESIGN.md ingestion §2 step 6). After the batch's S3 docs are
 written, start a single `StartIngestionJob` and poll `GetIngestionJob` until it
 reaches a terminal state, so the watermark only advances once Bedrock has really
 ingested the new documents. Includes the fencing checks from §5: Bedrock allows

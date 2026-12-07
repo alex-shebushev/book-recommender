@@ -3,7 +3,7 @@
 `RawItem` is what a source produces (messy text plus any structured hints). The
 extract graph turns it into a validated `CanonicalRecord` — the single source of
 truth that is rendered into both a Postgres row and a KB document. `SkipReason`
-and `RunCounts` drive the per-run audit log (no quarantine store; DESIGN_update
+and `RunCounts` drive the per-run audit log (no quarantine store; DESIGN.md ingestion
 §2/§7).
 """
 from __future__ import annotations

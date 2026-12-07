@@ -7,7 +7,7 @@ process them as it does an NYT blurb; a `.txt`/`.md` upload is read directly.
 
 The upload endpoint only drops files here; the worker consumes them on its
 schedule. Processed files are left in place — the `LastModified` watermark
-prevents reprocessing (DESIGN_update §2/§3/§6). The S3 client is injectable so
+prevents reprocessing (DESIGN.md ingestion §2/§3/§6). The S3 client is injectable so
 this runs offline in tests.
 """
 from __future__ import annotations

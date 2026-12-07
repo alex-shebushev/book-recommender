@@ -6,7 +6,7 @@
 
 Each step can skip the current book (logged with a reason; no quarantine store).
 The watermark advances only after a fully successful run, so a failure re-scans
-next time; idempotency-by-ISBN makes the overlap harmless. See DESIGN_update §2.
+next time; idempotency-by-ISBN makes the overlap harmless. See DESIGN.md ingestion §2.
 """
 from __future__ import annotations
 

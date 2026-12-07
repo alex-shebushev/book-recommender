@@ -285,7 +285,7 @@ CREATE INDEX agent_turns_session_idx ON agent_turns (session_id, created_at);
 
 -- ===== 0006_ingest_jobs_settings.sql =====
 -- 0006_ingest_jobs_settings.sql
--- Tables for the data-update / ingestion worker (see ../../DESIGN_update.md §5–6).
+-- Tables for the data-update / ingestion worker (see ../../DESIGN.md §5–6).
 --
 --   * jobs     — run history AND the single-run lock in one table. A partial
 --                unique index allows at most one 'InProgress' row ever, so the
