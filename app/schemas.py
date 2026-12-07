@@ -138,6 +138,7 @@ class UserOut(BaseModel):
     user_id: int
     email: str
     display_name: str | None = None
+    is_admin: bool = False
 
 
 class RatingUpsert(BaseModel):

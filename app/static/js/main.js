@@ -4,7 +4,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { html, NavBar, Loading } from "./ui.js";
 import { usePath, Link, navigate } from "./router.js";
-import { Catalog, BookDetail, Shelf, ShelfPage, Login, Signup, AssistantBox } from "./pages.js";
+import { Catalog, BookDetail, Shelf, ShelfPage, Login, Signup, Admin, AssistantBox } from "./pages.js";
 import { AuthProvider, useAuth } from "./auth.js";
 
 // Gate a route behind sign-in. Redirects to /login once we know there's no user.
@@ -32,6 +32,7 @@ function Route() {
   if (path === "/") return html`<${Catalog} />`;
   if (path === "/login") return html`<${Login} />`;
   if (path === "/signup") return html`<${Signup} />`;
+  if (path === "/admin") return html`<${RequireAuth}><${Admin} /><//>`;
   if (path === "/shelf") return html`<${RequireAuth}><${Shelf} /><//>`;
   if (path.startsWith("/shelves/")) {
     const id = path.split("/")[2];

@@ -109,3 +109,22 @@ export function parseBookshelfPhoto(shelfId, file) {
     }
   );
 }
+
+// -- ingestion status + admin -------------------------------------------------
+
+// Last successful ingestion sync time (ISO string) or null. Signed-in users.
+export const getLastSync = () => getJSON(`${BASE}/last-sync`);
+
+// Upload a PDF/DOC/DOCX to the KB source folder in S3 (admin only, multipart).
+export function uploadBookSource(file) {
+  const form = new FormData();
+  form.append("file", file);
+  return fetch(`${BASE}/admin/uploads`, { method: "POST", body: form }).then(async (res) => {
+    if (!res.ok) {
+      let detail = "";
+      try { detail = (await res.json()).detail || ""; } catch { /* ignore */ }
+      throw new Error(detail || `Request failed (${res.status})`);
+    }
+    return res.json();
+  });
+}

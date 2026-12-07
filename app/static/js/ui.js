@@ -96,6 +96,9 @@ export function NavBar() {
           ${user
             ? html`
                 <${Link} to="/shelf" className=${`nav-link ${isShelf ? "active" : ""}`}>My Shelf<//>
+                ${user.is_admin &&
+                  html`<${Link} to="/admin"
+                        className=${`nav-link ${path.startsWith("/admin") ? "active" : ""}`}>Admin<//>`}
                 <span className="nav-user">${user.display_name || user.email}</span>
                 <button className="nav-link nav-signout" onClick=${signOut}>Sign out</button>`
             : html`

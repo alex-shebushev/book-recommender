@@ -19,16 +19,19 @@ Then open http://localhost:8000/
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
+import boto3
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from auth import current_user, hash_password, require_user, verify_password
+from auth import current_user, hash_password, require_admin, require_user, verify_password
 from db import pool
 from isbn import to_isbn10, to_isbn13
 from models import Book, SimilarBook
@@ -94,6 +97,13 @@ RECOMMENDATIONS_TOP_K = 10
 SIMILAR_TOP_K = 8
 # Genre filter chips: show only the most-used genres (the KB books carry hundreds).
 GENRE_LIMIT = 30
+
+# Admin book-data uploads → the ingestion worker's S3 source folder. The worker
+# picks files up from book-data-source/ on its next scheduled run.
+UPLOAD_BUCKET = os.getenv("KB_S3_BUCKET") or "kb-gde-aliaksandersh"
+UPLOAD_PREFIX = "book-data-source/"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_ALLOWED_UPLOAD_EXTS = {".pdf", ".doc", ".docx"}
 
 # Settings for the conversational "next read" assistant (model, history window).
 _assistant_config = AssistantConfig.from_env()
@@ -299,7 +309,7 @@ def login(body: LoginRequest, request: Request) -> UserOut:
     email = body.email.strip().lower()
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT u.user_id, u.email, u.display_name, d.password_hash "
+            "SELECT u.user_id, u.email, u.display_name, u.is_admin, d.password_hash "
             "FROM users u JOIN user_details d ON d.user_id = u.user_id "
             "WHERE u.email = %s",
             (email,),
@@ -307,7 +317,10 @@ def login(body: LoginRequest, request: Request) -> UserOut:
     if row is None or not verify_password(body.password, row["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     request.session["user_id"] = row["user_id"]
-    return UserOut(user_id=row["user_id"], email=row["email"], display_name=row["display_name"])
+    return UserOut(
+        user_id=row["user_id"], email=row["email"],
+        display_name=row["display_name"], is_admin=row["is_admin"],
+    )
 
 
 @app.post("/api/auth/logout", status_code=204)
@@ -898,6 +911,50 @@ def clear_assistant_memory(user: dict = Depends(require_user)) -> Response:
     """
     agent_store.clear_user_memory(user["user_id"])
     return Response(status_code=204)
+
+
+# -- ingestion status + admin uploads -----------------------------------------
+
+@app.get("/api/last-sync")
+def last_sync(user: dict = Depends(require_user)) -> dict:
+    """The ingestion worker's last successful sync time (UTC ISO string), or
+    null if it has never completed a run."""
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE setting_name = %s", ("last_sync",)
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - settings table may be absent on an un-migrated DB
+        return {"last_sync": None}
+    return {"last_sync": row["value"] if row else None}
+
+
+@app.post("/api/admin/uploads", status_code=201)
+def admin_upload(file: UploadFile = File(...), user: dict = Depends(require_admin)) -> dict:
+    """Upload a PDF/DOC/DOCX to the KB source folder in S3 (admin only).
+
+    The file lands in s3://<bucket>/book-data-source/; the ingestion worker
+    consumes it on its next run. Names are timestamp-prefixed to avoid clobbering.
+    """
+    name = Path(file.filename or "").name
+    ext = Path(name).suffix.lower()
+    if ext not in _ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=400, detail="Upload a PDF, DOC, or DOCX file.")
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large (max 50 MB).")
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name) or f"upload{ext}"
+    key = f"{UPLOAD_PREFIX}{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{safe}"
+    try:
+        boto3.client("s3", region_name=os.getenv("AWS_REGION") or None).put_object(
+            Bucket=UPLOAD_BUCKET, Key=key, Body=data,
+            ContentType=file.content_type or "application/octet-stream",
+        )
+    except Exception as e:  # noqa: BLE001 - surface any S3/credentials error to the admin
+        raise HTTPException(status_code=502, detail=f"Upload to storage failed: {e}")
+    return {"key": key, "bucket": UPLOAD_BUCKET, "size": len(data)}
 
 
 # -- React SPA (static files + deep-link fallback) ----------------------------

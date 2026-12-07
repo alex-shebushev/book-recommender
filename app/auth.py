@@ -33,7 +33,7 @@ def verify_password(plain: str, hashed: str | None) -> bool:
 def _load_user(user_id: int) -> dict | None:
     with pool.connection() as conn:
         return conn.execute(
-            "SELECT user_id, email, display_name FROM users WHERE user_id = %s",
+            "SELECT user_id, email, display_name, is_admin FROM users WHERE user_id = %s",
             (user_id,),
         ).fetchone()
 
@@ -55,4 +55,17 @@ def require_user(request: Request) -> dict:
     user = current_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def require_admin(request: Request) -> dict:
+    """Like `require_user`, but also 403s when the user is not an admin.
+
+    Gates the admin-only routes (book-data uploads). `is_admin` comes from the
+    users table (see migration 0009); it defaults to false for every account
+    except the seeded base admin.
+    """
+    user = require_user(request)
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Admin access required")
     return user

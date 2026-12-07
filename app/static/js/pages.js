@@ -8,6 +8,7 @@ import {
   getShelves, getShelfById, createShelf, renameShelf, deleteShelf,
   addBookToShelf, removeBookFromShelf, getLibraryRecommendations, getShelfRecommendations,
   sendAssistant, getAssistantHistory, clearAssistantMemory, parseBookshelfPhoto, bulkAddToShelf,
+  getLastSync, uploadBookSource,
 } from "./api.js";
 import { useAuth } from "./auth.js";
 
@@ -945,6 +946,66 @@ function AssistantTurn({ turn, hide, stale }) {
 
 const ASSISTANT_INTRO =
   "Tell me what you feel like reading — a vibe, a book you loved, a genre and a length — and I'll find you something.";
+
+export function Admin() {
+  const { user, loading } = useAuth();
+  const [lastSync, setLastSync] = React.useState(undefined); // undefined = loading
+  const fileRef = React.useRef(null);
+  const [status, setStatus] = React.useState("idle"); // idle | uploading | done | error
+  const [msg, setMsg] = React.useState("");
+
+  const loadSync = React.useCallback(() => {
+    setLastSync(undefined);
+    getLastSync().then((d) => setLastSync(d.last_sync || null)).catch(() => setLastSync(null));
+  }, []);
+  React.useEffect(() => { loadSync(); }, [loadSync]);
+
+  if (loading) return html`<div className="page"><${Loading} /></div>`;
+  if (!user || !user.is_admin) {
+    return html`<div className="page"><div className="state">Admin access required.</div></div>`;
+  }
+
+  const onPick = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ""; // allow re-picking the same file
+    if (!file) return;
+    setStatus("uploading"); setMsg(`Uploading ${file.name}…`);
+    try {
+      const res = await uploadBookSource(file);
+      setStatus("done");
+      setMsg(`Uploaded ${file.name}. Saved to ${res.key} — the ingestion worker will pick it up on its next run.`);
+    } catch (err) { setStatus("error"); setMsg(err.message); }
+  };
+
+  const syncLabel =
+    lastSync === undefined ? "Loading…"
+    : lastSync === null ? "never"
+    : new Date(lastSync).toLocaleString();
+
+  return html`
+    <div className="page"><div className="auth-wrap" style=${{ maxWidth: "640px" }}>
+      <h1 style=${{ textAlign: "center" }}>Admin</h1>
+
+      <div className="auth-card" style=${{ marginBottom: "16px" }}>
+        <h2>Knowledge base sync</h2>
+        <p className="muted">Last successful ingestion sync: <strong>${syncLabel}</strong></p>
+        <button className="btn btn-ghost btn-sm" onClick=${loadSync}>Refresh</button>
+      </div>
+
+      <div className="auth-card">
+        <h2>Add source documents</h2>
+        <p className="muted">Upload a PDF, DOC, or DOCX to the knowledge-base source folder.
+          The ingestion worker adds it to the catalog and KB on its next run.</p>
+        <input type="file" accept=".pdf,.doc,.docx" ref=${fileRef}
+               style=${{ display: "none" }} onChange=${onPick} />
+        <button className="btn btn-primary" disabled=${status === "uploading"}
+                onClick=${() => fileRef.current && fileRef.current.click()}>
+          ${status === "uploading" ? "Uploading…" : "Choose file to upload"}
+        </button>
+        ${msg && html`<p className="save-msg">${msg}</p>`}
+      </div>
+    </div></div>`;
+}
 
 export function AssistantBox() {
   const { user } = useAuth();
