@@ -24,6 +24,7 @@
 #   * An S3 data source on the KB pointing at s3://kb-gde-aliaksandersh (book-data/),
 #     and BEDROCK_DATA_SOURCE_ID set to it (else leave blank to auto-discover).
 
+# redeploy trigger: 2026-12-07 (WORKER_EC2_SSH_KEY updated)
 name: Deploy worker
 
 on:
