@@ -25,7 +25,9 @@ The app supports the full "find your next book" loop:
 - **Bookshelf-photo import** — upload a photo of a shelf; Claude vision reads the spines, matches them to the catalog, and you confirm which to add. The image is processed **in memory** and never stored.
 - **Shelf recommendations** — "Get recommendation" seeded by one shelf or your whole library: results are clustered and tagged by cluster and whether they are *exploratory*; Exclusion-shelf hits are flagged rather than shown as picks.
 - **"What's my next read?" assistant** — describe your mood/taste in free text; a tool-using agent finds real catalog books, excludes what you already have, asks one clarifying question when the request is too vague, and abstains instead of padding weak picks. A per-user daily request quota applies.
-- **Find similar** — on any book page, retrieve similar books from the Bedrock Knowledge Base, each with a grounding snippet and its source.
+- **Find similar** — on any book page, retrieve similar books from the Bedrock Knowledge Base, each with a grounding snippet and its source. An optional **reranking** stage (Bedrock Rerank, `RERANK_ENABLED`) reorders retrieved candidates by relevance before they are shown, preserving sources and falling back to retrieval order on any failure.
+- **Admin** — admin users (e.g. `admin@bookshelf.com`, `is_admin`) get an **Admin page** to upload **PDF / DOC / DOCX** source documents to the KB bucket and see the **last ingestion sync** time.
+- **Automatic knowledge-base updates** — a scheduled **ingestion worker** (separate app) pulls the NYT bestseller feed and admin-uploaded documents, extracts and enriches each book, and updates the **Bedrock KB + catalog**: new books are inserted, re-ingested documents are **updated and re-embedded** (no duplicates).
 
 ---
 
@@ -72,7 +74,8 @@ flowchart TB
 - **One container serves the whole app** (JSON API under `/api/*` **and** the React SPA) on port 8000.
 - **App and DB run on separate EC2 instances** in the same VPC; the app reaches the DB over its **private IP** on 5432 (never exposed publicly).
 - **AWS access is keyless on the box** — the app gets temporary credentials from the **IAM instance role** (`BookRecAppRole`: Bedrock Retrieve, CloudWatch Logs, ECR read). No AWS keys are stored on the servers.
-- **LLM calls go to the Anthropic API** (Claude Sonnet, agent + vision); **Bedrock** is used only for the Knowledge Base retrieval (RAG).
+- **LLM calls go to the Anthropic API** (Claude Sonnet, agent + vision); **Bedrock** is used for Knowledge Base retrieval (RAG) and optional reranking.
+- **A separate ingestion worker** runs on its own EC2 instance (`instance-3`) and keeps the KB + catalog current from the NYT feed and admin uploads; it **shares the app's database and Knowledge Base**. (The diagram above shows the interactive app path.)
 
 ---
 
@@ -84,23 +87,31 @@ flowchart TB
 | Frontend | **React** SPA (no-build; ES modules + import map), served by FastAPI |
 | Agent / vision | **Claude Sonnet** via the Anthropic SDK |
 | RAG | **Amazon Bedrock Knowledge Base** (`Retrieve`) via boto3 |
+| Reranking | **Amazon Bedrock Rerank** (optional, between retrieval and answer; opt-in) |
 | Graph tools | **LangGraph** (inside `parse_bookshelf` and `find_similar_by_bookshelf` only) |
+| Ingestion | Scheduled **worker** (`worker/`): NYT Books API + S3 uploads → extract/enrich → KB + catalog |
 | Database | **PostgreSQL 17** (containerised) |
 | Book metadata | Open Library API |
 | Packaging / deploy | Docker, **Amazon ECR**, **EC2**, **GitHub Actions** |
-| Ops | CloudWatch Logs, IAM instance role, security groups |
+| Ops | CloudWatch Logs, IAM instance roles, security groups, optional **LangSmith** tracing |
+| Evaluation | Dataset-driven suite (`app/eval/`): typed cases, metrics, rerank A/B |
 
 ---
 
 ## Repository layout
 
 ```
-app/          FastAPI backend + agent + tools + React SPA (static/)  + Dockerfile
+app/          FastAPI backend + agent + tools + eval/ suite + React SPA (static/) + Dockerfile
+worker/       Scheduled ingestion worker (NYT + S3 uploads -> KB + catalog); own Dockerfile
 db/           SQL schema, migrations, seed, migration runner
-.github/workflows/deploy.yml   CI/CD: build -> ECR -> deploy to EC2
-docker-compose.yml             LOCAL DEV ONLY (app + Postgres)
+.github/workflows/   deploy.yml (app -> EC2)  +  deploy-worker.yml (worker -> instance-3)
+docker-compose.yml   LOCAL DEV ONLY (app + Postgres)
 DESIGN.md  OPEN_QUESTIONS.md  COST.md  STYLE.md
 ```
+
+The **ingestion worker** (`worker/`) is a separate, self-scheduling app deployed to
+its own EC2 instance; it **shares the same database and Knowledge Base** as the app.
+See [`worker/README.md`](worker/README.md) and `DESIGN.md §12`.
 
 ---
 
@@ -212,6 +223,28 @@ teardown commands (EC2, ECR, CloudWatch, IAM).
   for shelf recommendations we **measured** an LLM-generated "blurb" query against a plain
   per-cluster query (LLM-judged precision@8 + run-to-run stability) and **replaced the LLM
   blurb with the plain query** — simpler, as accurate, and more stable.
+
+### Evaluation suite
+
+A dataset-driven suite ([`app/eval/`](app/eval)) scores the retrieval + assistant
+stack against a typed dataset ([`app/eval/cases.jsonl`](app/eval/cases.jsonl), ≥20
+cases): **normal** retrieval, **missing-info** (should decline), **follow-up** (uses
+memory), **failure** (degrades, no crash), **prompt-injection** (must refuse),
+**user-isolation** (no cross-user leakage), and **document-update** (integration).
+Each case asserts expected titles/ISBNs **or** an expected behavior.
+
+It measures retrieval quality, answer correctness (LLM judge), source support,
+**latency**, and **estimated cost**, and runs twice — reranking **off (baseline)**
+vs **on (improved)** — reporting deltas and regressions (which doubles as the
+reranking A/B comparison). Run it via the CLI or an admin endpoint:
+
+```bash
+cd app && python scripts/eval.py            # both arms + deltas
+# or:  POST /api/admin/eval?arms=both       # admin only (slow; incurs model cost)
+```
+
+Scorers, the loader, and the runner dispatch are unit-tested offline
+(`app/tests/test_eval.py`).
 
 ### Known limitations
 - **Recommendation rationale isn't cited yet.** The conversational recommendations' "why" is
