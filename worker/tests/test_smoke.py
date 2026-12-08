@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
+from worker import pipeline
 from worker.config import IngestConfig
 from worker.extract import extract
 from worker.kb_render import render_sidecar, render_txt
-from worker.models import CanonicalRecord, RawItem
+from worker.models import CanonicalRecord, RawItem, RunCounts
 from worker.sources import nyt
 
 
@@ -107,6 +109,44 @@ class KBRender(unittest.TestCase):
         self.assertEqual(meta["year"], 2024)
         self.assertEqual(meta["page_count"], 321)
         self.assertEqual(meta["genres"], ["Fiction", "Adventure"])
+
+
+class ProcessOne(unittest.TestCase):
+    """The upsert gate: an existing ISBN is UPDATED (KB doc rewritten), not skipped."""
+
+    def _item(self) -> RawItem:
+        return RawItem(source="upload", text="blurb", origin="s3:x.pdf")
+
+    def _resolved(self) -> CanonicalRecord:
+        return CanonicalRecord(title="T", isbn10="0441013597")
+
+    def _run(self, inserted: bool):
+        """Drive _process_one with extract/enrich/store/kb_render mocked.
+        Returns (ok, counts, kb_mock, store_mock)."""
+        resolved = self._resolved()
+        counts = RunCounts()
+        with mock.patch.object(pipeline, "extract", return_value=resolved), \
+             mock.patch.object(pipeline.enrich, "enrich", return_value=resolved), \
+             mock.patch.object(pipeline, "kb_render") as kb, \
+             mock.patch.object(pipeline, "store") as store:
+            store.upsert.return_value = inserted
+            ok = pipeline._process_one(self._item(), IngestConfig(), counts)
+        return ok, counts, kb, store
+
+    def test_new_isbn_inserts_and_writes_kb(self):
+        ok, counts, kb, store = self._run(inserted=True)
+        self.assertTrue(ok)
+        kb.write.assert_called_once()
+        store.upsert.assert_called_once()
+        self.assertEqual((counts.written, counts.updated), (1, 0))
+
+    def test_existing_isbn_updates_and_rewrites_kb(self):
+        ok, counts, kb, store = self._run(inserted=False)
+        self.assertTrue(ok)
+        kb.write.assert_called_once()      # overwritten, NOT skipped
+        store.upsert.assert_called_once()
+        self.assertEqual((counts.written, counts.updated), (0, 1))
+        self.assertEqual(counts.skipped, {})  # no "duplicate" skip anymore
 
 
 if __name__ == "__main__":

@@ -7,11 +7,12 @@ two sources through one pipeline (see [`../DESIGN.md`](../DESIGN.md)):
 2. **S3 `book-data-source/`** — PDF/doc uploads the worker consumes on its schedule.
 
 Pipeline (one run, inside a single-job lock): collect → extract (LangGraph) →
-enrich / resolve ISBN (Open Library) → dedup by ISBN → write (Postgres row + KB
+enrich / resolve ISBN (Open Library) → upsert by ISBN → write (Postgres row + KB
 `.txt`+`.metadata.json` to S3) → **one** Bedrock `StartIngestionJob` (wait for
-`COMPLETE`) → advance the single `last_sync` watermark. Anything that fails
-validation, can't resolve an ISBN, or already exists is **skipped and logged** —
-there is no quarantine store.
+`COMPLETE`) → advance the single `last_sync` watermark. A new ISBN is inserted; an
+**existing ISBN is updated in place** (the KB doc is rewritten and re-embedded), so
+replacing a document changes the answer. Anything that fails validation or can't
+resolve an ISBN is **skipped and logged** — there is no quarantine store.
 
 This is a **separate application** but lives in the repo and reuses `app/` code
 (`config`, `db`, `isbn`, `observability`, `models`, `tools.get_book_details`) via

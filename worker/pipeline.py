@@ -1,12 +1,14 @@
 """pipeline — one sync run, orchestrating the 7 steps inside the single-job lock.
 
     acquire lock -> read watermark -> collect (NYT + S3) -> per item: extract ->
-    validate -> enrich/resolve ISBN -> dedup -> write (Postgres + KB doc) ->
+    validate -> enrich/resolve ISBN -> write/upsert (Postgres + KB doc) ->
     one Bedrock ingestion job (wait for COMPLETE) -> advance watermark -> release.
 
 Each step can skip the current book (logged with a reason; no quarantine store).
-The watermark advances only after a fully successful run, so a failure re-scans
-next time; idempotency-by-ISBN makes the overlap harmless. See DESIGN.md ingestion §2.
+A book already in the catalog is updated in place (upsert by ISBN-10), not
+skipped, so re-ingesting a changed document refreshes the row and re-embeds the
+KB doc. The watermark advances only after a fully successful run, so a failure
+re-scans next time; upsert-by-ISBN makes the overlap harmless. See DESIGN.md ingestion §2.
 """
 from __future__ import annotations
 
@@ -88,8 +90,15 @@ def _collect(config: IngestConfig, window_start: datetime, now: datetime) -> lis
 
 
 def _process_one(item: RawItem, config: IngestConfig, counts: RunCounts) -> bool:
-    """Run one item through extract -> enrich -> dedup -> write. Returns True if
-    a book was written. Skips (with a logged reason) on any gate; never raises."""
+    """Run one item through extract -> enrich -> write/upsert. Returns True if a
+    book was written or updated. Skips (with a logged reason) on the extract/ISBN
+    gates; never raises.
+
+    A book whose ISBN-10 is already in the catalog is UPDATED, not skipped: the KB
+    document is rewritten in S3 and the row refreshed, so replacing a document
+    changes the catalog and (after this run's ingestion job) the embeddings. The
+    watermark + single ingestion job keep repeated identical ingestion harmless.
+    """
     try:
         record = extract(item)
         if record is None:
@@ -99,13 +108,14 @@ def _process_one(item: RawItem, config: IngestConfig, counts: RunCounts) -> bool
         if resolved is None or not resolved.isbn10:
             return _skip(counts, SkipReason.NO_ISBN, item)
 
-        if store.exists(resolved.isbn10):
-            return _skip(counts, SkipReason.DUPLICATE, item, isbn=resolved.isbn10)
-
-        kb_render.write(config, resolved)
-        store.insert(resolved)
-        counts.written += 1
-        log_event("ingest_written", origin=item.origin, isbn=resolved.isbn10, title=resolved.title)
+        kb_render.write(config, resolved)          # write or overwrite the KB doc in S3
+        inserted = store.upsert(resolved)          # insert a new row, or update the existing one
+        if inserted:
+            counts.written += 1
+            log_event("ingest_written", origin=item.origin, isbn=resolved.isbn10, title=resolved.title)
+        else:
+            counts.updated += 1
+            log_event("ingest_updated", origin=item.origin, isbn=resolved.isbn10, title=resolved.title)
         return True
     except Exception as exc:
         counts.skip(SkipReason.ERROR)

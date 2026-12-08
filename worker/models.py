@@ -18,8 +18,8 @@ from pydantic import BaseModel, Field, field_validator
 class SkipReason(str, Enum):
     INVALID = "invalid"          # extraction produced nothing usable / failed validation
     NO_ISBN = "no_isbn"          # couldn't resolve an ISBN (and no ISBN-10 form exists)
-    DUPLICATE = "duplicate"      # ISBN already in the catalog (v1 is skip-only)
     ERROR = "error"              # unexpected per-item error (logged, run continues)
+    # NOTE: an existing ISBN is no longer skipped — it is upserted (see pipeline).
 
 
 @dataclass
@@ -70,11 +70,17 @@ class RunCounts:
     """Audit tally for one run; logged at the end (ingested / skipped-by-reason)."""
 
     collected: int = 0
-    written: int = 0
+    written: int = 0      # new rows inserted
+    updated: int = 0      # existing ISBNs refreshed (re-ingested documents)
     skipped: dict[str, int] = field(default_factory=dict)
 
     def skip(self, reason: SkipReason) -> None:
         self.skipped[reason.value] = self.skipped.get(reason.value, 0) + 1
 
     def as_dict(self) -> dict:
-        return {"collected": self.collected, "written": self.written, "skipped": dict(self.skipped)}
+        return {
+            "collected": self.collected,
+            "written": self.written,
+            "updated": self.updated,
+            "skipped": dict(self.skipped),
+        }

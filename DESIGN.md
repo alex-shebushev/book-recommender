@@ -624,8 +624,8 @@ Open Library API).
 
 ```
 [NYT Books API]   ─┐
-                   ├─► raw text ─► extract+validate ─► enrich/resolve ISBN ─► dedup ─► write ─┐
-[S3 book-data-src]─┘      (skip)          (skip)              (skip)          (skip)           │
+                   ├─► raw text ─► extract+validate ─► enrich/resolve ISBN ─► upsert ─► write ─┐
+[S3 book-data-src]─┘      (skip)          (skip)              (skip)         (ins/upd)          │
                                                                                               ▼
                                                       (after the whole batch) one Bedrock StartIngestionJob,
                                                       wait for COMPLETE, then advance the watermark
@@ -646,9 +646,12 @@ batch — there is **no quarantine store**; a skip is just logged with its reaso
    subjects→genres, cover). When the ISBN is missing, resolve by **exact title +
    author(s)**: exactly **one** matching Open Library *work* ⇒ adopt that work's
    canonical/primary-edition ISBN-13; **zero or multiple works ⇒ skip + log**.
-4. **Dedup by ISBN** against Postgres. **Existing ISBN ⇒ skip** (v1 is skip-only;
-   it does not refresh an existing book's review). A new ISBN proceeds.
-5. **Write** the new record: upsert the Postgres row **and** render the KB document
+4. **Resolve ISBN identity** against Postgres. A new ISBN is inserted; an
+   **existing ISBN is updated in place** (upsert, not skip) — re-ingesting a changed
+   document refreshes the catalog row and rewrites its KB doc, so a replaced
+   document changes the answer. Re-ingesting *identical* content is harmless: the
+   row is overwritten with the same values and Bedrock skips the unchanged S3 object.
+5. **Write** the record: upsert the Postgres row **and** render the KB document
    (`book-data/<isbn>.txt` + `.metadata.json`) to S3. The **canonical record is the
    single source of truth**; both the DB row and the KB doc are renderings of it, so
    the two descriptions can never drift. We **never** let Bedrock ingest raw PDFs —
@@ -767,8 +770,9 @@ and is simpler.
   `COMPLETE` (§2 step 6) — never at job start; a partial failure must not move the
   watermark past unprocessed records.
 - **Clamp the stored value to `≤ now()`** so no future NYT list date can poison it.
-- **Idempotency by ISBN** (§7) makes the overlap free — anything re-seen is skipped
-  at the dedup step; the watermark is an optimization, not the dedup mechanism.
+- **Idempotency by ISBN** (§7) makes the overlap free — anything re-seen is upserted
+  (same values ⇒ no-op row + unchanged S3 object Bedrock skips); the watermark is an
+  optimization, not the dedup mechanism.
 - **First run:** NULL / epoch ⇒ fetch everything, then self-advance.
 - Also holds other config: batch size, cadence, reclaim threshold.
 
@@ -776,8 +780,9 @@ and is simpler.
 
 ### 7. Invariants to keep (or the KB/DB silently corrupts)
 
-- **Idempotency by ISBN** on both sources — existing ISBN ⇒ skip (v1); a different
-  ISBN (new edition) ⇒ separate record. No duplicate S3 docs or rows.
+- **Idempotency by ISBN** on both sources — existing ISBN ⇒ upsert (update in place,
+  one row / one S3 doc per ISBN); a different ISBN (new edition) ⇒ separate record.
+  No duplicate S3 docs or rows.
 - **Metadata sidecar** (`isbn`/`isbn13`/`title`/…) in the *exact* existing format,
   or `find_similar` can't resolve hits to the catalog.
 - **Batch one `StartIngestionJob`** per run — never one per book — and wait for it
