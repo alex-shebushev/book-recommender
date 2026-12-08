@@ -56,30 +56,48 @@ Two complementary flows over the **same KB + DB**:
 ## 4. Architecture
 
 ```
-                         ┌───────────────────────────┐
-   Reader ──────────────▶│   React frontend (UI)      │
-                         └──────────────┬────────────┘
-                                        │ REST (file passed in memory)
-                                        ▼
-                         ┌───────────────────────────┐
-                         │  FastAPI backend           │
-                         │  ┌─────────────────────┐   │
-                         │  │  AGENT LOOP (Claude) │   │
-                         │  │  + tool calling      │   │
-                         │  └─────────┬───────────┘   │
-                         │  post-agent VALIDATION step │
-                         └─────┬───────────┬──────────┘
-                               │           │
-        ┌──────────────────────┘           └───────────────────────┐
-        ▼                                                           ▼
-  ┌───────────┐   ┌──────────────┐   ┌───────────────┐      ┌──────────────┐
-  │ Bedrock   │   │ Postgres DB  │   │ Open Library  │      │ parse_bookshelf│
-  │ Knowledge │   │ (catalog +   │   │ API (metadata)│      │ LangGraph +    │
-  │ Base      │   │ users/lists) │   │               │      │ vision         │
-  └───────────┘   └──────────────┘   └───────────────┘      └──────────────┘
+                          ┌───────────────────────────┐
+   Reader ───────────────▶│   React frontend (UI)      │
+                          └──────────────┬────────────┘
+                                         │ REST (file passed in memory)
+                                         ▼
+                          ┌───────────────────────────┐
+                          │  FastAPI backend           │   Admin upload (doc/PDF)
+                          │  ┌─────────────────────┐   │   ──▶ drop into S3
+                          │  │  AGENT LOOP (Claude) │   │       book-data-source/
+                          │  │  + tool calling      │   │             │
+                          │  └─────────┬───────────┘   │             │
+                          │  post-agent VALIDATION step │             │
+                          └─────┬───────────┬──────────┘             │
+            READ path ─────────┘           │                         │
+        ┌──────────────────────┘           └───────────┐             │
+        ▼                                               ▼             │
+  ┌───────────┐   ┌──────────────┐   ┌───────────────┐ ┌──────────────┐
+  │ Bedrock   │   │ Postgres DB  │   │ Open Library  │ │parse_bookshelf│
+  │ Knowledge │   │ (catalog +   │   │ API (metadata)│ │ LangGraph +   │
+  │ Base      │   │ users/lists) │   │               │ │ vision        │
+  └─────▲─────┘   └──────▲───────┘   └───────▲───────┘ └──────────────┘
+        │ write KB doc   │ upsert row        │ enrich                 │
+        │ + 1 ingest job │ (insert/update)   │ (read)                 │
+        └───────┬────────┴───────────────────┘                        │
+  WRITE path    │                                                     │
+          ┌─────┴───────────────────────────┐                        │
+          │  Ingestion WORKER (daily loop,   │◀── NYT Books API       │
+          │  separate container, instance-3) │                        │
+          │  extract → enrich → upsert       │◀── S3 book-data-source/◀┘
+          │  → render KB doc → StartIngestion│
+          └──────────────────────────────────┘
 
   ─ ─ ─ ─ ─ ─ independent n8n pipeline (book → interested users → SES email) ─ ─ ─
 ```
+
+**Two paths over one KB + DB.** The **read path** is the interactive agent above
+(reader → agent loop → stores). The **write path** is the ingestion worker (§12):
+it pulls new books from the **NYT Books API** and admin **uploads** (handed off via
+S3 `book-data-source/`), enriches through Open Library, **upserts** the Postgres
+catalog row (existing ISBN updated in place, not skipped), rewrites the KB document,
+and fires **one** Bedrock `StartIngestionJob` per batch. Both sides share the same
+Bedrock KB and Postgres DB, so an updated document changes what the agent retrieves.
 
 **Orchestration decision:** the top level is a **plain agent loop with tools**
 (no outer LangGraph). LangGraph is used inside **two tools** — `parse_bookshelf`
