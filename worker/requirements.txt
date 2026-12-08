@@ -4,5 +4,6 @@
 -r ../app/requirements.txt
 
 # Upload normalization (S3 book-data-source/ -> text) for the extract step.
-pypdf>=4.0
-python-docx>=1.1
+# Pinned to the known-good build set (see app/requirements.txt header).
+pypdf==7.3.0
+python-docx==1.2.0
