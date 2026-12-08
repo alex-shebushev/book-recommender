@@ -10,6 +10,9 @@
 #   EC2_HOST               app instance public IP/DNS  (use an Elastic IP so it
 #                          doesn't change on restart, or update this each time)
 #   EC2_SSH_KEY            full contents of the app instance's .pem private key
+#   LANGSMITH_API_KEY      OPTIONAL — LangSmith tracing key (lsv2_…). Only used
+#                          when tracing is on (LANGSMITH_TRACING below). Absent/off
+#                          → the LangGraph tools simply don't emit traces.
 #
 # ── Assumptions about the app EC2 (already set up in this project) ──
 #   * Docker is installed and the `ubuntu` user can run it.
@@ -42,6 +45,10 @@ env:
   APP_PORT: "8000"
   CLOUDWATCH_LOG_GROUP: "/bookrec/app"   # pre-created in CloudWatch; app ships logs here
   CLOUDWATCH_LOG_STREAM: "app"
+  # LangSmith tracing for the LangGraph tools (parse_bookshelf, find_similar_by_
+  # bookshelf). Flip to "false" to disable; the key is the LANGSMITH_API_KEY secret.
+  LANGSMITH_TRACING: "true"
+  LANGSMITH_PROJECT: "book-recommender"
 
 jobs:
   deploy:
@@ -84,11 +91,15 @@ jobs:
           # Region only — the container gets AWS credentials from the EC2
           # instance role (BookRecAppRole) via IMDS, so no keys are injected.
           AWS_DEFAULT_REGION: ${{ env.AWS_REGION }}
+          # LangSmith tracing (optional). Flag + project are plain env; the key is a secret.
+          LANGSMITH_TRACING: ${{ env.LANGSMITH_TRACING }}
+          LANGSMITH_PROJECT: ${{ env.LANGSMITH_PROJECT }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: ECR_TOKEN,REGISTRY,IMAGE,DB_HOST,APP_PORT,AWS_DEFAULT_REGION,CLOUDWATCH_LOG_GROUP,CLOUDWATCH_LOG_STREAM
+          envs: ECR_TOKEN,REGISTRY,IMAGE,DB_HOST,APP_PORT,AWS_DEFAULT_REGION,CLOUDWATCH_LOG_GROUP,CLOUDWATCH_LOG_STREAM,LANGSMITH_TRACING,LANGSMITH_PROJECT,LANGSMITH_API_KEY
           script_stop: true
           script: |
             set -eu
@@ -103,6 +114,9 @@ jobs:
               -e AWS_DEFAULT_REGION="$AWS_DEFAULT_REGION" \
               -e CLOUDWATCH_LOG_GROUP="$CLOUDWATCH_LOG_GROUP" \
               -e CLOUDWATCH_LOG_STREAM="$CLOUDWATCH_LOG_STREAM" \
+              -e LANGSMITH_TRACING="$LANGSMITH_TRACING" \
+              -e LANGSMITH_PROJECT="$LANGSMITH_PROJECT" \
+              -e LANGSMITH_API_KEY="$LANGSMITH_API_KEY" \
               -p "$APP_PORT:$APP_PORT" \
               "$IMAGE:latest"
             sudo docker image prune -f || true
