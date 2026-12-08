@@ -957,6 +957,39 @@ def admin_upload(file: UploadFile = File(...), user: dict = Depends(require_admi
     return {"key": key, "bucket": UPLOAD_BUCKET, "size": len(data)}
 
 
+@app.post("/api/admin/eval")
+def admin_eval(
+    user: dict = Depends(require_admin),
+    arms: str = Query("baseline", pattern="^(baseline|improved|both)$"),
+    quick: bool = Query(True),
+    integration: bool = Query(False),
+) -> dict:
+    """Run the evaluation suite (requirement #5), admin only.
+
+    SLOW and incurs model + Bedrock cost. `quick` (default) runs one case per type;
+    `arms=both` runs the rerank A/B. The full dataset + deltas are better via the
+    CLI `python scripts/eval.py`. Returns per-arm summaries (no raw per-case data).
+    """
+    from eval.runner import _judge_fn, run_suite, summarize
+    from eval.schema import load_cases
+
+    cases = load_cases(Path(__file__).resolve().parent / "eval" / "cases.jsonl")
+    if quick:
+        seen: set[str] = set()
+        cases = [c for c in cases if not (c.type in seen or seen.add(c.type))]
+    judge = _judge_fn()
+    arm_map = {"baseline": False, "improved": True}
+    picked = arm_map if arms == "both" else {arms: arm_map[arms]}
+    try:
+        summaries = {
+            arm: summarize(run_suite(cases, rerank_enabled=rr, integration=integration, judge=judge))
+            for arm, rr in picked.items()
+        }
+    except Exception as e:  # noqa: BLE001 - surface eval/runtime errors to the admin
+        raise HTTPException(status_code=500, detail=f"Eval run failed: {e}")
+    return {"cases_run": len(cases), "arms": list(picked), "summaries": summaries}
+
+
 # -- React SPA (static files + deep-link fallback) ----------------------------
 # Defined AFTER the API routes so /api/* always wins. Serves a real file when it
 # exists (js/css/index), else falls back to index.html for client-side routes.

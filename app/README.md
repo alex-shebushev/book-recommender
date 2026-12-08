@@ -305,6 +305,32 @@ tagged with the request's `trace_id`. Set `LANGSMITH_TRACING=true`,
 `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT`. Off by default; traces leave AWS for
 a third-party service, so keep user content out of metadata.
 
+### Evaluation
+
+A dataset-driven eval suite (`eval/`) scores the retrieval + assistant stack
+against a typed dataset of domain cases (`eval/cases.jsonl`, ≥20): **normal**
+retrieval, **missing-info** (should decline), **follow-up** (uses memory),
+**failure** (degrades, no crash), **prompt-injection** (must refuse),
+**user-isolation** (no cross-user leakage), and **doc-update** (integration).
+Each case asserts expected titles/ISBNs **or** an expected behavior.
+
+Metrics per case and aggregated by type: retrieval quality (title/ISBN recall),
+answer correctness (LLM judge), source support, **latency**, and **estimated
+cost** (tokens × `eval/cost.py` price). The suite runs twice — reranking **off
+(baseline)** vs **on (improved)** — and reports the deltas and any regressions,
+which also serves as the reranking A/B comparison.
+
+```bash
+cd app
+python scripts/eval.py                 # both arms + deltas to stdout
+python scripts/eval.py --out eval.json  # also dump full per-case results
+python scripts/eval.py --integration    # include doc_update (needs the worker)
+```
+
+Also exposed as an admin endpoint: `POST /api/admin/eval?arms=both` (slow, incurs
+model/Bedrock cost; `quick=true` by default runs one case per type). The scorers,
+loader and runner dispatch are unit-tested offline in `tests/test_eval.py`.
+
 ## Notes
 
 - The Messages API is stateless; `Agent` resends the full history each turn.
